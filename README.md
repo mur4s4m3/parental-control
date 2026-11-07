@@ -23,50 +23,102 @@ sessions do not consume two minutes per minute.
 - `gcc` and PAM headers (`libpam0g-dev` on Debian/Ubuntu, `pam-devel` on Fedora) to build the C module.
 - No CGO is needed for the Go binaries; SQLite is `modernc.org/sqlite` (pure Go). `make build` sets `CGO_ENABLED=0`.
 
-## Build and test
+## Build from source
+
+Requires Go 1.22+ and, for the PAM module, `gcc` plus the PAM headers.
 
 ```sh
-go build ./...
+git clone https://github.com/mur4s4m3/parental-control.git
+cd parental-control
+
+# Debian / Ubuntu / Zorin build dependencies
+sudo apt update
+sudo apt install -y build-essential libpam0g-dev
+
+# Build the Go binaries and the PAM module
+make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
+make pam            # pam/pam_parentalcontrol.so
+
+# Optional checks
 go test ./...
 go vet ./...
-gofmt -l .
-make pam            # builds pam/pam_parentalcontrol.so; needs gcc + PAM headers
-bash scripts/smoke.sh   # end-to-end daemon + web + PAM socket; uses sudo, temp config only
+bash scripts/smoke.sh
 ```
 
-The smoke test starts everything with temporary paths and a throwaway database. It never edits
-`/etc/pam.d`. Use it after changing the IPC, policy, service or admin-UI code.
+`scripts/smoke.sh` starts both services with temporary paths and a throwaway
+database, and uses passwordless `sudo` for the PAM socket check. It never edits
+`/etc/pam.d`.
 
-## Install (Zorin OS / Ubuntu)
+## Install on Zorin OS / Ubuntu
+
+All paths below refer to the target machine and are created by the install
+steps, not by the checkout. Run the commands from the repository directory.
 
 ```sh
-# 1. Unprivileged user for the web UI.
+# 1. Unprivileged user for the web UI. It must exist before pcd starts.
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin parental-control-web
 
-# 2. Directories.
-sudo install -d -m 0755 /etc/parental-control /run/parental-control
-sudo install -d -m 0700 /var/lib/parental-control
-
-# 3. Config with a bcrypt hash.
-sudo install -m 0640 config/config.toml.example /etc/parental-control/config.toml
-read -rsp 'Admin password: ' PW; echo
-printf '%s\n' "$PW" | go run ./cmd/pcd -hash-password
-sudo editor /etc/parental-control/config.toml   # paste password_hash
-unset PW
-
-sudo install -m 0640 config/web.toml.example /etc/parental-control/web.toml
-
-# 4. Binaries, PAM module, systemd units.
+# 2. Build as your normal user (Go is often not on sudo's PATH).
+make build
+make pam
 sudo make install
+
+# 3. Generate an admin password hash and put it in the daemon config.
+read -rsp 'Admin password: ' PW; echo
+printf '%s\n' "$PW" | bin/pcd -hash-password
+unset PW
+sudoedit /etc/parental-control/config.toml
+# replace the example value with:
+#   password_hash = "<hash printed above>"
+
+# 4. Review web settings. Default listen address: 127.0.0.1:8090.
+sudoedit /etc/parental-control/web.toml
+
+# 5. Start both services.
 sudo systemctl daemon-reload
 sudo systemctl enable --now parental-control parental-control-web
-
-# 5. Add the PAM check. Inspect the file first; keep a root shell open.
-sudo editor /etc/pam.d/common-account            # add: @include parental-control
+systemctl status parental-control parental-control-web
 ```
 
-`account required` is intentional: a backend failure denies the login. If you prefer availability
-over fail-closed behavior, pass `fail_open=0` explicitly (default) or use `fail_open=1` in the module line.
+Check the daemon log with `journalctl -u parental-control -e`. It refuses to
+start while `password_hash` is still the example placeholder.
+
+6. Open `http://127.0.0.1:8090`, sign in, and add the child account. Confirm the
+   dashboard lists it before touching PAM.
+
+What step 2 installs:
+
+| Path | Contents |
+|---|---|
+| `/usr/local/bin/pcd`, `/usr/local/bin/pcweb` | daemon and admin UI |
+| `/usr/lib/<multiarch>/security/pam_parentalcontrol.so` | PAM module (`make -C pam print-dir` prints the exact directory) |
+| `/etc/pam.d/parental-control` | PAM fragment; inactive until included in step 7 |
+| `/etc/systemd/system/parental-control*.service` | systemd units |
+| `/etc/parental-control/config.toml`, `web.toml` | example configs, installed only if absent |
+| `/usr/share/doc/parental-control/` | README and security notes |
+
+These files do not exist in the checkout; they appear only after `sudo make
+install`.
+
+Then wire the PAM hook:
+
+```sh
+# 7. Keep a root TTY open (Ctrl+Alt+F3) while doing this.
+#    Debian, Ubuntu and Zorin ship /etc/pam.d/common-account.
+ls -l /etc/pam.d/common-account
+sudoedit /etc/pam.d/common-account
+# add this line at the end:
+#   @include parental-control
+```
+
+If `/etc/pam.d/common-account` does not exist, the PAM layout is non-standard:
+check `ls /etc/pam.d/` and add the same include to the services you actually use
+(`/etc/pam.d/login`, `/etc/pam.d/gdm-password`, `/etc/pam.d/sshd`, ...).
+
+The installed fragment uses `account required pam_parentalcontrol.so ...`, which
+is fail-closed: if `pcd` is unreachable, logins are denied. Edit
+`/etc/pam.d/parental-control` and set `fail_open=1` only if availability matters
+more than enforcement.
 
 ### Recovery if logins break
 

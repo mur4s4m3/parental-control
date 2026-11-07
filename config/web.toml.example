@@ -1,0 +1,11 @@
+# Unprivileged admin UI. Install as /etc/parental-control/web.toml (0640 root:root).
+
+[web]
+# Loopback by default. Binding to a LAN address sends the login form over plain
+# HTTP unless tls_cert/tls_key are set. Use TLS or an SSH tunnel.
+listen = "127.0.0.1:8090"
+admin_socket = "/run/parental-control/admin.sock"
+
+# Optional: enable HTTPS directly. Both must be set together.
+tls_cert = ""
+tls_key = ""

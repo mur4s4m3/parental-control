@@ -1,0 +1,25 @@
+{{define "login"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Parental Control</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="centered">
+  <main class="card login">
+    <h1>Parental Control</h1>
+    <p class="hint">Administrator sign-in</p>
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    <form method="post" action="/login">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>Username <input name="username" autocomplete="username" required autofocus></label>
+      <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <p class="hint">The UI binds to the configured address. On untrusted networks use TLS or an SSH tunnel.</p>
+  </main>
+</body>
+</html>
+{{end}}

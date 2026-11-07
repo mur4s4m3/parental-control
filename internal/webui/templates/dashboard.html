@@ -1,0 +1,109 @@
+{{define "dashboard"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parental Control</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Parental Control</h1>
+      <p class="sub">
+        {{with .Status}}v{{.Version}} · {{.ManagedAccounts}} accounts · {{.ActiveSessions}} active sessions · tick {{.TickSeconds}}s · on expiry: {{.OnExpiry}}{{end}}
+      </p>
+    </div>
+    <form method="post" action="/logout" class="inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="ghost" type="submit">Sign out</button>
+    </form>
+  </header>
+
+  <main>
+    {{if .Message}}<p class="notice">{{.Message}}</p>{{end}}
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+
+    <section class="card">
+      <h2>Add or update account</h2>
+      <form method="post" action="/accounts" class="grid">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label>Username
+          <input name="username" required pattern="[a-z_][a-z0-9_.-]*" placeholder="child">
+        </label>
+        <label>Daily minutes
+          <input name="daily_minutes" type="number" min="0" max="10080" placeholder="unlimited">
+        </label>
+        <label>Weekly minutes
+          <input name="weekly_minutes" type="number" min="0" max="10080" placeholder="unlimited">
+        </label>
+        <label class="check"><input type="checkbox" name="enabled" checked> Enabled</label>
+        <button type="submit">Save account</button>
+      </form>
+      <p class="hint">The OS account must already exist. Leave a budget empty for unlimited time. Never add root or an account with sudo.</p>
+    </section>
+
+    {{range .Accounts}}
+    <article class="card">
+      <div class="accthead">
+        <h2>{{.View.Username}}</h2>
+        <div class="badges">
+          {{if .View.Enabled}}<span class="badge ok">enabled</span>{{else}}<span class="badge bad">disabled</span>{{end}}
+          {{if gt .View.ActiveSessions 0}}<span class="badge live">{{.View.ActiveSessions}} active</span>{{end}}
+          <span class="badge">remaining: {{.RemainingText}}</span>
+        </div>
+      </div>
+      <p class="hint">Today: {{.TodayText}} · This week: {{.WeekText}}</p>
+
+      <form method="post" action="/accounts" class="grid">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="username" value="{{.View.Username}}">
+        <label>Daily minutes
+          <input name="daily_minutes" type="number" min="0" max="10080" value="{{.DailyValue}}" placeholder="unlimited">
+        </label>
+        <label>Weekly minutes
+          <input name="weekly_minutes" type="number" min="0" max="10080" value="{{.WeeklyValue}}" placeholder="unlimited">
+        </label>
+        <label class="check"><input type="checkbox" name="enabled" {{if .View.Enabled}}checked{{end}}> Enabled</label>
+        <button type="submit">Save</button>
+      </form>
+
+      <h3>Allowed hours</h3>
+      <p class="hint">Local time. Leave a day empty for no login that day. A start later than the end crosses midnight.</p>
+      <form method="post" action="/accounts/{{.View.ID}}/windows">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <table class="days">
+          <thead><tr><th>Day</th><th>From</th><th>To</th></tr></thead>
+          <tbody>
+            {{range .Days}}
+            <tr>
+              <td>{{.Label}}</td>
+              <td><input name="start_{{.Weekday}}" value="{{.Start}}" placeholder="--:--" inputmode="numeric"></td>
+              <td><input name="end_{{.Weekday}}" value="{{.End}}" placeholder="--:--" inputmode="numeric"></td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+        <button type="submit">Save schedule</button>
+      </form>
+
+      <h3>Last 7 days</h3>
+      <table class="usage">
+        <tbody>
+          {{range .Recent}}<tr><td>{{.Label}}</td><td>{{.Used}}</td></tr>{{end}}
+        </tbody>
+      </table>
+
+      <form method="post" action="/accounts/{{.View.ID}}/terminate" class="inline">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="danger" type="submit">Terminate sessions</button>
+      </form>
+    </article>
+    {{else}}
+    <p class="hint">No managed accounts yet.</p>
+    {{end}}
+  </main>
+</body>
+</html>
+{{end}}

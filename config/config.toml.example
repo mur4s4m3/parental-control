@@ -1,0 +1,28 @@
+# Root daemon configuration. Install as /etc/parental-control/config.toml (0640 root:root).
+# Generate password_hash with: printf '%s\n' 'your-password' | pcd -hash-password
+
+[daemon]
+pam_socket = "/run/parental-control/pam.sock"
+admin_socket = "/run/parental-control/admin.sock"
+database = "/var/lib/parental-control/state.db"
+web_user = "parental-control-web"
+
+# How often logind sessions are reconciled and usage is recorded.
+tick_seconds = 10
+
+# How long a session may keep running after its budget/window is exceeded.
+grace_seconds = 60
+
+# "terminate" ends all sessions of the account; "lock" only locks them.
+on_expiry = "terminate"
+
+[admin]
+username = "admin"
+# Required: generate a hash and paste it here; the example value is rejected at startup.
+#   printf '%s\n' 'your-password' | pcd -hash-password
+password_hash = "$2a$12$REPLACE_WITH_A_REAL_BCRYPT_HASH"
+session_ttl_minutes = 60
+
+[logind]
+# Disabling this leaves only login-time PAM checks; active sessions are not cut off.
+enabled = true

@@ -1,0 +1,15 @@
+# PAM service fragment installed by `make install-pam`.
+#
+# It does nothing until you include it from the account stack, for example:
+#
+#   /etc/pam.d/common-account  (Debian/Ubuntu/Zorin):
+#       @include parental-control
+#
+# Keep a root shell open and read the recovery procedure in README.md first.
+#
+# fail_open=0 (default) denies logins if the daemon is unreachable. Set
+# fail_open=1 if availability matters more than enforcement.
+#
+# exempt_services prevents cron/at jobs from being rejected when the account is
+# outside its allowed hours. su/sudo/ssh/display managers are intentionally not exempt.
+account required pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd

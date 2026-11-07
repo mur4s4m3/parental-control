@@ -1,0 +1,16 @@
+# build output
+/bin/
+/dist/
+*.so
+*.test
+
+# local runtime state (never commit)
+*.db
+*.db-shm
+*.db-wal
+/config.toml
+/config.web.toml
+
+# editor / OS
+.DS_Store
+*.swp

@@ -1,0 +1,476 @@
+// Package service wires the store, policy engine and logind into the operations
+// exposed to PAM and to the admin UI.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/mur4s4m3/parental-control/internal/auth"
+	"github.com/mur4s4m3/parental-control/internal/config"
+	"github.com/mur4s4m3/parental-control/internal/ipc"
+	"github.com/mur4s4m3/parental-control/internal/logind"
+	"github.com/mur4s4m3/parental-control/internal/policy"
+	"github.com/mur4s4m3/parental-control/internal/store"
+)
+
+type Service struct {
+	cfg      *config.Config
+	store    *store.Store
+	logind   logind.Manager
+	version  string
+	sessions *auth.Sessions
+	started  time.Time
+
+	lastTick time.Time
+	expiring map[int64]time.Time
+}
+
+func New(cfg *config.Config, st *store.Store, lm logind.Manager, version string) *Service {
+	return &Service{
+		cfg:      cfg,
+		store:    st,
+		logind:   lm,
+		version:  version,
+		sessions: auth.New(cfg.SessionTTL()),
+		started:  time.Now(),
+		expiring: map[int64]time.Time{},
+	}
+}
+
+// CheckPAM is called by the C PAM module during account management.
+// Unknown (unmanaged) accounts are allowed: only accounts explicitly added in
+// the admin UI are restricted, so system accounts cannot be locked out.
+func (s *Service) CheckPAM(ctx context.Context, username string) (ipc.PAMDecision, error) {
+	username = strings.TrimSpace(username)
+	acct, ok, err := s.store.GetAccount(ctx, username)
+	if err != nil {
+		return ipc.PAMDecision{}, err
+	}
+	if !ok {
+		return ipc.PAMDecision{Allowed: true, Message: "unmanaged account"}, nil
+	}
+	d, err := s.evaluate(ctx, acct, time.Now())
+	if err != nil {
+		return ipc.PAMDecision{}, err
+	}
+	remaining := int64(0)
+	if d.HasLimit {
+		remaining = int64(d.Remaining / time.Second)
+	}
+	return ipc.PAMDecision{Allowed: d.Allowed, RemainingSeconds: remaining, Message: d.Reason}, nil
+}
+
+// Run reconciles logind sessions and enforces budgets until ctx is cancelled.
+func (s *Service) Run(ctx context.Context) error {
+	if !s.cfg.Logind.Enabled {
+		slog.Warn("logind enforcement disabled; only login-time PAM checks are active")
+		<-ctx.Done()
+		return nil
+	}
+	s.lastTick = time.Now()
+	ticker := time.NewTicker(s.cfg.Tick())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := s.Sweep(ctx); err != nil {
+				slog.Error("logind sweep failed", "err", err)
+			}
+		}
+	}
+}
+
+// Sweep accounts elapsed time for every managed account with at least one active
+// session, then applies grace and enforcement.
+func (s *Service) Sweep(ctx context.Context) error {
+	now := time.Now()
+	elapsed := now.Sub(s.lastTick)
+	tick := s.cfg.Tick()
+	if s.lastTick.IsZero() || elapsed <= 0 || elapsed > 5*tick {
+		// Cap after suspend/clock jumps so one tick cannot consume the budget.
+		elapsed = tick
+	}
+	s.lastTick = now
+
+	sessions, err := s.logind.ListSessions(ctx)
+	if err != nil {
+		return fmt.Errorf("list logind sessions: %w", err)
+	}
+
+	byAccount := make(map[int64][]logind.Session)
+	records := make([]store.Session, 0, len(sessions))
+	for _, sess := range sessions {
+		acct, ok, err := s.store.GetAccount(ctx, sess.Username)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		byAccount[acct.ID] = append(byAccount[acct.ID], sess)
+		records = append(records, store.Session{
+			ID:        sess.ID,
+			AccountID: acct.ID,
+			Service:   sess.Service,
+		})
+	}
+	if err := s.store.ReconcileSessions(ctx, records); err != nil {
+		return fmt.Errorf("reconcile sessions: %w", err)
+	}
+	// Drop grace timers for accounts that no longer have a session.
+	for accountID := range s.expiring {
+		if len(byAccount[accountID]) == 0 {
+			delete(s.expiring, accountID)
+		}
+	}
+
+	day := now.Format("2006-01-02")
+	for accountID, accountSessions := range byAccount {
+		acct, ok, err := s.store.GetAccountByID(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		if err := s.store.AddUsage(ctx, accountID, day, int64(elapsed/time.Second)); err != nil {
+			return fmt.Errorf("record usage: %w", err)
+		}
+		d, err := s.evaluate(ctx, acct, now)
+		if err != nil {
+			return err
+		}
+		if d.Allowed {
+			delete(s.expiring, accountID)
+			continue
+		}
+
+		firstDenied, seen := s.expiring[accountID]
+		if !seen {
+			s.expiring[accountID] = now
+			slog.Info("session over limit; grace period started",
+				"user", acct.Username, "reason", d.Reason, "grace_s", int(s.cfg.Grace()/time.Second))
+			_ = s.store.Audit(ctx, &accountID, "limit_reached", d.Reason)
+			continue
+		}
+		if now.Sub(firstDenied) < s.cfg.Grace() {
+			continue
+		}
+		if err := s.enforce(ctx, accountSessions); err != nil {
+			slog.Error("enforcement failed", "user", acct.Username, "err", err)
+			continue
+		}
+		delete(s.expiring, accountID)
+		detail := fmt.Sprintf("%s: %s", s.cfg.Daemon.OnExpiry, d.Reason)
+		_ = s.store.Audit(ctx, &accountID, "enforced", detail)
+		slog.Info("enforced session limit", "user", acct.Username, "action", s.cfg.Daemon.OnExpiry, "reason", d.Reason)
+	}
+	return nil
+}
+
+func (s *Service) enforce(ctx context.Context, sessions []logind.Session) error {
+	var errs []error
+	for _, sess := range sessions {
+		var err error
+		if s.cfg.Daemon.OnExpiry == "lock" {
+			err = s.logind.LockSession(ctx, sess.ID)
+		} else {
+			err = s.logind.TerminateSession(ctx, sess.ID)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Service) evaluate(ctx context.Context, acct store.Account, now time.Time) (policy.Decision, error) {
+	rules, err := s.rulesFor(ctx, acct, now)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+	return policy.Evaluate(now, rules), nil
+}
+
+func (s *Service) rulesFor(ctx context.Context, acct store.Account, now time.Time) (policy.Rules, error) {
+	windows, err := s.store.WindowsFor(ctx, acct.ID)
+	if err != nil {
+		return policy.Rules{}, err
+	}
+	rules := policy.Rules{Enabled: acct.Enabled}
+	for _, w := range windows {
+		rules.Windows = append(rules.Windows, policy.Window{
+			Weekday:     w.Weekday,
+			StartMinute: w.StartMinute,
+			EndMinute:   w.EndMinute,
+			Enabled:     w.Enabled,
+		})
+	}
+	if acct.DailyMinutes != nil {
+		limit := time.Duration(*acct.DailyMinutes) * time.Minute
+		rules.DailyLimit = &limit
+	}
+	if acct.WeeklyMinutes != nil {
+		limit := time.Duration(*acct.WeeklyMinutes) * time.Minute
+		rules.WeeklyLimit = &limit
+	}
+
+	today := now.Format("2006-01-02")
+	weekStart := startOfWeek(now).Format("2006-01-02")
+	usage, err := s.store.UsageSince(ctx, acct.ID, weekStart)
+	if err != nil {
+		return policy.Rules{}, err
+	}
+	var weekSeconds, todaySeconds int64
+	for _, u := range usage {
+		weekSeconds += u.Seconds
+		if u.Day == today {
+			todaySeconds = u.Seconds
+		}
+	}
+	rules.TodayUsed = time.Duration(todaySeconds) * time.Second
+	rules.WeekUsed = time.Duration(weekSeconds) * time.Second
+	return rules, nil
+}
+
+func startOfWeek(now time.Time) time.Time {
+	offset := (int(now.Weekday()) + 6) % 7 // Monday = 0
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -offset)
+}
+
+// Admin implements ipc.AdminHandler.
+func (s *Service) Admin(ctx context.Context, req ipc.AdminRequest) ipc.AdminResponse {
+	switch req.Action {
+	case "login":
+		return s.adminLogin(req)
+	case "logout":
+		s.sessions.Delete(req.Token)
+		return ok()
+	}
+	if !s.sessions.Valid(req.Token) {
+		return fail("unauthorized")
+	}
+	switch req.Action {
+	case "list":
+		accounts, status, err := s.list(ctx)
+		if err != nil {
+			return fail(err.Error())
+		}
+		return ipc.AdminResponse{OK: true, Accounts: accounts, Status: status}
+	case "upsert_account":
+		return s.adminUpsertAccount(ctx, req)
+	case "set_windows":
+		return s.adminSetWindows(ctx, req)
+	case "terminate":
+		return s.adminTerminate(ctx, req)
+	default:
+		return fail("unknown action")
+	}
+}
+
+func (s *Service) adminLogin(req ipc.AdminRequest) ipc.AdminResponse {
+	if req.Username != s.cfg.Admin.Username {
+		return fail("invalid credentials")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(s.cfg.Admin.PasswordHash), []byte(req.Password)); err != nil {
+		return fail("invalid credentials")
+	}
+	token, err := s.sessions.Create(req.Username)
+	if err != nil {
+		return fail("cannot create session")
+	}
+	return ipc.AdminResponse{OK: true, Token: token}
+}
+
+func (s *Service) adminUpsertAccount(ctx context.Context, req ipc.AdminRequest) ipc.AdminResponse {
+	if req.Account == nil {
+		return fail("account is required")
+	}
+	name := strings.TrimSpace(req.Account.Username)
+	if err := validateUsername(name); err != nil {
+		return fail(err.Error())
+	}
+	if req.Account.DailyMinutes != nil && *req.Account.DailyMinutes < 0 {
+		return fail("daily_minutes must not be negative")
+	}
+	if req.Account.WeeklyMinutes != nil && *req.Account.WeeklyMinutes < 0 {
+		return fail("weekly_minutes must not be negative")
+	}
+	acct, err := s.store.UpsertAccount(ctx, name, req.Account.Enabled, req.Account.DailyMinutes, req.Account.WeeklyMinutes)
+	if err != nil {
+		return fail(err.Error())
+	}
+	detail := fmt.Sprintf("enabled=%t daily=%v weekly=%v", acct.Enabled, ptrInt(acct.DailyMinutes), ptrInt(acct.WeeklyMinutes))
+	_ = s.store.Audit(ctx, &acct.ID, "account_updated", detail)
+	return ok()
+}
+
+func (s *Service) adminSetWindows(ctx context.Context, req ipc.AdminRequest) ipc.AdminResponse {
+	acct, found, err := s.store.GetAccountByID(ctx, req.AccountID)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if !found {
+		return fail("account not found")
+	}
+	windows := make([]store.Window, 0, len(req.Windows))
+	for _, w := range req.Windows {
+		if w.Weekday < 0 || w.Weekday > 6 {
+			return fail("weekday must be between 0 and 6")
+		}
+		if w.StartMinute < 0 || w.StartMinute > 1439 || w.EndMinute < 1 || w.EndMinute > 1440 {
+			return fail("invalid window minutes")
+		}
+		if w.StartMinute == w.EndMinute {
+			return fail("window start and end must differ")
+		}
+		windows = append(windows, store.Window{
+			AccountID:   acct.ID,
+			Weekday:     w.Weekday,
+			StartMinute: w.StartMinute,
+			EndMinute:   w.EndMinute,
+			Enabled:     w.Enabled,
+		})
+	}
+	if err := s.store.ReplaceWindows(ctx, acct.ID, windows); err != nil {
+		return fail(err.Error())
+	}
+	_ = s.store.Audit(ctx, &acct.ID, "windows_updated", fmt.Sprintf("%d windows", len(windows)))
+	return ok()
+}
+
+func (s *Service) adminTerminate(ctx context.Context, req ipc.AdminRequest) ipc.AdminResponse {
+	acct, found, err := s.store.GetAccountByID(ctx, req.AccountID)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if !found {
+		return fail("account not found")
+	}
+	sessions, err := s.logind.ListSessions(ctx)
+	if err != nil {
+		return fail(err.Error())
+	}
+	terminated := 0
+	for _, sess := range sessions {
+		if sess.Username != acct.Username {
+			continue
+		}
+		if err := s.logind.TerminateSession(ctx, sess.ID); err != nil {
+			return fail(err.Error())
+		}
+		terminated++
+	}
+	_ = s.store.Audit(ctx, &acct.ID, "terminated_by_admin", fmt.Sprintf("%d sessions", terminated))
+	return ok()
+}
+
+func (s *Service) list(ctx context.Context) ([]ipc.AccountView, *ipc.StatusView, error) {
+	accounts, err := s.store.ListAccounts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	counts, err := s.store.ActiveSessionCounts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	views := make([]ipc.AccountView, 0, len(accounts))
+	totalActive := 0
+	for _, acct := range accounts {
+		rules, err := s.rulesFor(ctx, acct, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		decision := policy.Evaluate(now, rules)
+		windows, err := s.store.WindowsFor(ctx, acct.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		view := ipc.AccountView{
+			ID:             acct.ID,
+			Username:       acct.Username,
+			Enabled:        acct.Enabled,
+			DailyMinutes:   acct.DailyMinutes,
+			WeeklyMinutes:  acct.WeeklyMinutes,
+			TodaySeconds:   int64(rules.TodayUsed / time.Second),
+			WeekSeconds:    int64(rules.WeekUsed / time.Second),
+			HasLimit:       decision.HasLimit,
+			ActiveSessions: counts[acct.ID],
+			RecentUsage:    s.recentUsage(ctx, acct.ID, now),
+		}
+		if decision.HasLimit {
+			view.RemainingSeconds = int64(decision.Remaining / time.Second)
+		}
+		for _, w := range windows {
+			view.Windows = append(view.Windows, ipc.WindowInput{
+				Weekday:     w.Weekday,
+				StartMinute: w.StartMinute,
+				EndMinute:   w.EndMinute,
+				Enabled:     w.Enabled,
+			})
+		}
+		totalActive += counts[acct.ID]
+		views = append(views, view)
+	}
+	status := &ipc.StatusView{
+		Version:         s.version,
+		UptimeSeconds:   int64(time.Since(s.started) / time.Second),
+		ManagedAccounts: len(accounts),
+		ActiveSessions:  totalActive,
+		TickSeconds:     s.cfg.Daemon.TickSeconds,
+		OnExpiry:        s.cfg.Daemon.OnExpiry,
+	}
+	return views, status, nil
+}
+
+func (s *Service) recentUsage(ctx context.Context, accountID int64, now time.Time) []ipc.UsageView {
+	from := now.AddDate(0, 0, -6).Format("2006-01-02")
+	usage, err := s.store.UsageSince(ctx, accountID, from)
+	if err != nil {
+		return nil
+	}
+	byDay := make(map[string]int64, len(usage))
+	for _, u := range usage {
+		byDay[u.Day] = u.Seconds
+	}
+	out := make([]ipc.UsageView, 0, 7)
+	for i := 6; i >= 0; i-- {
+		day := now.AddDate(0, 0, -i).Format("2006-01-02")
+		out = append(out, ipc.UsageView{Day: day, Seconds: byDay[day]})
+	}
+	return out
+}
+
+var usernameRE = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`)
+
+func validateUsername(name string) error {
+	if !usernameRE.MatchString(name) {
+		return errors.New("invalid username")
+	}
+	if name == "root" {
+		return errors.New("root cannot be managed")
+	}
+	return nil
+}
+
+func ok() ipc.AdminResponse { return ipc.AdminResponse{OK: true} }
+
+func fail(msg string) ipc.AdminResponse { return ipc.AdminResponse{Error: msg} }
+
+func ptrInt(v *int) any {
+	if v == nil {
+		return "unlimited"
+	}
+	return *v
+}

@@ -8,9 +8,8 @@ This note records what is done, what was actually verified, and what remains.
 ## Current state
 
 The repository is a **source-only, complete first-pass scaffold**. No build
-artifacts are checked in (`bin/`, `pam/*.so` are absent and ignored), and the
-project is **not a git repository** — there is no history, only the files on
-disk.
+artifacts are checked in (`bin/`, `pam/*.so` are absent and ignored). It is
+tracked in git at `github.com/mur4s4m3/parental-control` (`main`).
 
 Implemented:
 
@@ -103,6 +102,5 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Housekeeping
 
-- No git repository exists. To start tracking history:
-  `git init && git add -A && git commit -m "initial scaffold"`.
-- Keep `.gitignore` as-is; it already excludes `bin/` and `pam/*.so`.
+- History lives at `github.com/mur4s4m3/parental-control`; commit and push from
+  WSL. `.gitignore` already excludes `bin/` and `pam/*.so`.

@@ -30,7 +30,8 @@ Verify the real minimum with `GOTOOLCHAIN=go1.22.12 go test ./...`.
 - End-to-end smoke test: `bash scripts/smoke.sh`. Uses temporary config/database and passwordless `sudo`
   to connect to the PAM socket as uid 0. It does **not** touch `/etc/pam.d`.
 - Cross-compile check: `GOOS=windows CGO_ENABLED=0 go build ./...` (platform stubs exist; runtime is Linux-only).
-- There is no git repository; do not assume `git` metadata, branches or worktrees.
+- There is a git repository at `origin` = `github.com:mur4s4m3/parental-control`
+  (`main` branch). Run git through WSL; the Windows checkout is the same working tree.
 
 ### Dependency pinning gotcha
 

@@ -80,23 +80,29 @@ release: test
 	esac
 	$(MAKE) build VERSION=$(VERSION)
 	$(MAKE) pam
-	rm -rf "$(RELEASE_STAGE)"
+	@set -e; \
+	mkdir -p "$(RELEASE_DIR)"; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	stage="$$tmp/parental-control_$(VERSION)_linux_$(ARCH)"; \
 	install -d -m0755 \
-		"$(RELEASE_STAGE)/bin" \
-		"$(RELEASE_STAGE)/lib/security" \
-		"$(RELEASE_STAGE)/etc/pam.d" \
-		"$(RELEASE_STAGE)/etc/systemd/system" \
-		"$(RELEASE_STAGE)/etc/parental-control" \
-		"$(RELEASE_STAGE)/share/doc/parental-control"
-	install -m0755 bin/pcd bin/pcweb "$(RELEASE_STAGE)/bin/"
-	install -m0644 pam/pam_parentalcontrol.so "$(RELEASE_STAGE)/lib/security/"
-	install -m0644 packaging/pam.d/parental-control "$(RELEASE_STAGE)/etc/pam.d/"
-	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-web.service "$(RELEASE_STAGE)/etc/systemd/system/"
-	install -m0644 config/config.toml.example config/web.toml.example "$(RELEASE_STAGE)/etc/parental-control/"
-	install -m0644 README.md docs/SECURITY.md docs/STATUS.md "$(RELEASE_STAGE)/share/doc/parental-control/"
-	install -m0755 scripts/install-release.sh "$(RELEASE_STAGE)/install.sh"
-	install -m0644 packaging/release/Makefile "$(RELEASE_STAGE)/Makefile"
-	printf '%s\n' "$(VERSION)" > "$(RELEASE_STAGE)/VERSION"
-	tar -C "$(RELEASE_DIR)" -czf "$(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH).tar.gz" "parental-control_$(VERSION)_linux_$(ARCH)"
-	cd "$(RELEASE_DIR)" && sha256sum "parental-control_$(VERSION)_linux_$(ARCH).tar.gz" > SHA256SUMS
-	@echo "release: $(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH).tar.gz"
+		"$$stage/bin" \
+		"$$stage/lib/security" \
+		"$$stage/etc/pam.d" \
+		"$$stage/etc/systemd/system" \
+		"$$stage/etc/parental-control" \
+		"$$stage/share/doc/parental-control"; \
+	install -m0755 bin/pcd bin/pcweb "$$stage/bin/"; \
+	install -m0644 pam/pam_parentalcontrol.so "$$stage/lib/security/"; \
+	install -m0644 packaging/pam.d/parental-control "$$stage/etc/pam.d/"; \
+	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-web.service "$$stage/etc/systemd/system/"; \
+	install -m0644 config/config.toml.example config/web.toml.example "$$stage/etc/parental-control/"; \
+	install -m0644 README.md docs/SECURITY.md docs/STATUS.md "$$stage/share/doc/parental-control/"; \
+	install -m0755 scripts/install-release.sh "$$stage/install.sh"; \
+	install -m0644 packaging/release/Makefile "$$stage/Makefile"; \
+	printf '%s\n' "$(VERSION)" > "$$stage/VERSION"; \
+	tar -C "$$tmp" -czf "$(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH).tar.gz" "parental-control_$(VERSION)_linux_$(ARCH)"; \
+	rm -rf "$(RELEASE_STAGE)"; \
+	tar -C "$(RELEASE_DIR)" -xzf "$(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH).tar.gz"; \
+	( cd "$(RELEASE_DIR)" && sha256sum "parental-control_$(VERSION)_linux_$(ARCH).tar.gz" > SHA256SUMS ); \
+	echo "release: $(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH).tar.gz"

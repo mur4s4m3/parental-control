@@ -27,6 +27,10 @@ Verify the real minimum with `GOTOOLCHAIN=go1.22.12 go test ./...`.
 - Build binaries: `make build` → `bin/pcd`, `bin/pcweb`.
 - Build PAM module: `make pam`; needs `libpam0g-dev` (Debian/Ubuntu/Zorin) or `pam-devel`.
   `make -C pam print-dir` shows the install dir; on Zorin/Ubuntu it is `/usr/lib/x86_64-linux-gnu/security`.
+- Release archive: `make release VERSION=x.y.z` → `dist/parental-control_x.y.z_linux_amd64.tar.gz`
+  plus `SHA256SUMS`. It includes `install.sh` (`scripts/install-release.sh`) and a small
+  Makefile. Test it without touching the system:
+  `dist/parental-control_x.y.z_linux_amd64/install.sh --destdir /tmp/pc-stage --no-user`.
 - End-to-end smoke test: `bash scripts/smoke.sh`. Uses temporary config/database and passwordless `sudo`
   to connect to the PAM socket as uid 0. It does **not** touch `/etc/pam.d`.
 - Cross-compile check: `GOOS=windows CGO_ENABLED=0 go build ./...` (platform stubs exist; runtime is Linux-only).
@@ -94,7 +98,8 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 ## Layout
 
 `cmd/{pcd,pcweb}` binaries · `internal/{config,store,policy,logind,ipc,service,webui,auth}` ·
-`pam/` C module · `packaging/` systemd units + PAM fragment · `config/` examples ·
+`pam/` C module · `packaging/` systemd units, PAM fragment and release Makefile ·
+`config/` examples · `scripts/install-release.sh` tarball installer ·
 `docs/SECURITY.md` threat model · `docs/STATUS.md` current state/handoff ·
 `scripts/smoke.sh` end-to-end test.
 

@@ -1,0 +1,212 @@
+#!/bin/sh
+# Install Parental Control from a release archive.
+#
+# The archive is already built. This script only copies files into place; it
+# does not compile anything and does not edit /etc/pam.d/common-account.
+set -eu
+
+PREFIX=/usr/local
+DESTDIR=
+PAM_DIR=
+SYSTEMD_DIR=/etc/systemd/system
+CREATE_USER=1
+
+usage() {
+    cat <<'EOF'
+Usage: sudo ./install.sh [options]
+
+Install Parental Control from this release archive.
+
+Options:
+  --prefix DIR        install binaries under DIR (default: /usr/local)
+  --destdir DIR       stage the install under DIR instead of /
+  --pam-dir DIR       PAM module directory (default: auto-detect)
+  --systemd-dir DIR   systemd unit directory (default: /etc/systemd/system)
+  --no-user           do not create the parental-control-web system user
+  -h, --help          show this help
+
+The script never edits /etc/pam.d/common-account. Existing files in
+/etc/parental-control are kept; example configs are installed only when absent.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix)
+            [ $# -ge 2 ] || { echo "missing value for --prefix" >&2; exit 2; }
+            PREFIX=$2
+            shift 2
+            ;;
+        --destdir)
+            [ $# -ge 2 ] || { echo "missing value for --destdir" >&2; exit 2; }
+            DESTDIR=$2
+            shift 2
+            ;;
+        --pam-dir)
+            [ $# -ge 2 ] || { echo "missing value for --pam-dir" >&2; exit 2; }
+            PAM_DIR=$2
+            shift 2
+            ;;
+        --systemd-dir)
+            [ $# -ge 2 ] || { echo "missing value for --systemd-dir" >&2; exit 2; }
+            SYSTEMD_DIR=$2
+            shift 2
+            ;;
+        --no-user)
+            CREATE_USER=0
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+VERSION=$(cat "$SRC_DIR/VERSION" 2>/dev/null || echo unknown)
+
+if [ -z "$DESTDIR" ] || [ "$DESTDIR" = "/" ]; then
+    ROOT_INSTALL=1
+else
+    ROOT_INSTALL=0
+fi
+
+if [ "$ROOT_INSTALL" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+    echo "error: run as root (sudo ./install.sh) or use --destdir DIR" >&2
+    exit 1
+fi
+
+for file in \
+    bin/pcd \
+    bin/pcweb \
+    lib/security/pam_parentalcontrol.so \
+    etc/pam.d/parental-control \
+    etc/parental-control/config.toml.example \
+    etc/parental-control/web.toml.example \
+    etc/systemd/system/parental-control.service \
+    etc/systemd/system/parental-control-web.service \
+    share/doc/parental-control/README.md
+do
+    if [ ! -e "$SRC_DIR/$file" ]; then
+        echo "error: $file is missing; run this script from the extracted archive" >&2
+        exit 1
+    fi
+done
+
+if [ -z "$PAM_DIR" ]; then
+    if command -v pkg-config >/dev/null 2>&1; then
+        PAM_DIR=$(pkg-config --variable=securedir pam 2>/dev/null || true)
+    fi
+fi
+if [ -z "$PAM_DIR" ]; then
+    MACHINE=
+    if command -v gcc >/dev/null 2>&1; then
+        MACHINE=$(gcc -dumpmachine 2>/dev/null || true)
+    fi
+    if [ -n "$MACHINE" ] && [ -d "/usr/lib/$MACHINE/security" ]; then
+        PAM_DIR="/usr/lib/$MACHINE/security"
+    elif [ -d /usr/lib64/security ]; then
+        PAM_DIR=/usr/lib64/security
+    elif [ -d /lib/security ]; then
+        PAM_DIR=/lib/security
+    else
+        PAM_DIR=/usr/lib/security
+        echo "warning: could not detect the PAM module directory; using $PAM_DIR" >&2
+        echo "         override it with --pam-dir DIR" >&2
+    fi
+fi
+
+PREFIX=${PREFIX%/}
+[ -n "$PREFIX" ] || PREFIX=/
+
+BIN_DIR="$DESTDIR$PREFIX/bin"
+PAM_INSTALL_DIR="$DESTDIR$PAM_DIR"
+PAM_RULE_DIR="$DESTDIR/etc/pam.d"
+UNIT_DIR="$DESTDIR$SYSTEMD_DIR"
+CONF_DIR="$DESTDIR/etc/parental-control"
+DOC_DIR="$DESTDIR/usr/share/doc/parental-control"
+STATE_DIR="$DESTDIR/var/lib/parental-control"
+RUNTIME_DIR="$DESTDIR/run/parental-control"
+
+if [ "$ROOT_INSTALL" -eq 1 ] && [ "$CREATE_USER" -eq 1 ]; then
+    if ! id -u parental-control-web >/dev/null 2>&1; then
+        if command -v useradd >/dev/null 2>&1; then
+            useradd --system --no-create-home --shell /usr/sbin/nologin parental-control-web
+            echo "created system user parental-control-web"
+        else
+            echo "warning: useradd not found; create parental-control-web manually" >&2
+        fi
+    fi
+fi
+
+install -Dm0755 "$SRC_DIR/bin/pcd" "$BIN_DIR/pcd"
+install -Dm0755 "$SRC_DIR/bin/pcweb" "$BIN_DIR/pcweb"
+install -Dm0644 "$SRC_DIR/lib/security/pam_parentalcontrol.so" "$PAM_INSTALL_DIR/pam_parentalcontrol.so"
+install -Dm0644 "$SRC_DIR/etc/pam.d/parental-control" "$PAM_RULE_DIR/parental-control"
+install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control.service" "$UNIT_DIR/parental-control.service"
+install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-web.service" "$UNIT_DIR/parental-control-web.service"
+
+install -d -m0755 "$CONF_DIR"
+if [ -e "$CONF_DIR/config.toml" ]; then
+    echo "keeping existing $CONF_DIR/config.toml"
+else
+    install -m0640 "$SRC_DIR/etc/parental-control/config.toml.example" "$CONF_DIR/config.toml"
+fi
+if [ -e "$CONF_DIR/web.toml" ]; then
+    echo "keeping existing $CONF_DIR/web.toml"
+else
+    install -m0640 "$SRC_DIR/etc/parental-control/web.toml.example" "$CONF_DIR/web.toml"
+fi
+
+install -Dm0644 "$SRC_DIR/share/doc/parental-control/README.md" "$DOC_DIR/README.md"
+if [ -e "$SRC_DIR/share/doc/parental-control/SECURITY.md" ]; then
+    install -Dm0644 "$SRC_DIR/share/doc/parental-control/SECURITY.md" "$DOC_DIR/SECURITY.md"
+fi
+if [ -e "$SRC_DIR/share/doc/parental-control/STATUS.md" ]; then
+    install -Dm0644 "$SRC_DIR/share/doc/parental-control/STATUS.md" "$DOC_DIR/STATUS.md"
+fi
+
+install -d -m0700 "$STATE_DIR"
+install -d -m0755 "$RUNTIME_DIR"
+
+echo "Installed Parental Control $VERSION"
+echo "  binaries:   $PREFIX/bin/pcd, $PREFIX/bin/pcweb"
+echo "  PAM module: $PAM_DIR/pam_parentalcontrol.so"
+echo "  PAM rule:   /etc/pam.d/parental-control (inactive)"
+echo "  units:      $SYSTEMD_DIR/parental-control*.service"
+echo "  config:     /etc/parental-control/{config,web}.toml"
+echo "  docs:       /usr/share/doc/parental-control"
+
+if [ -f "$CONF_DIR/config.toml" ] && grep -q 'REPLACE_WITH_A_REAL_BCRYPT_HASH' "$CONF_DIR/config.toml" 2>/dev/null; then
+    echo
+    echo "WARNING: password_hash is still the example placeholder."
+    echo "         Set it before starting pcd, or the daemon will refuse to start."
+fi
+
+if [ "$ROOT_INSTALL" -eq 1 ]; then
+    cat <<EOF
+
+Next steps:
+  1. Set the admin password:
+       $PREFIX/bin/pcd -hash-password
+     Put the printed hash in /etc/parental-control/config.toml as:
+       password_hash = "<hash>"
+  2. Review /etc/parental-control/web.toml (default: 127.0.0.1:8090).
+  3. Start the services:
+       systemctl daemon-reload
+       systemctl enable --now parental-control parental-control-web
+  4. Open http://127.0.0.1:8090 and add the child account.
+  5. Only then add '@include parental-control' to /etc/pam.d/common-account.
+     Keep a root TTY open; see /usr/share/doc/parental-control/README.md for
+     the recovery procedure.
+EOF
+else
+    echo
+    echo "Staged installation under $DESTDIR (no user or service changes)."
+fi

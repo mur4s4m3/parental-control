@@ -39,6 +39,9 @@ sudo apt install -y build-essential libpam0g-dev
 make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
+# Package a release archive with install.sh (also builds both)
+make release VERSION=0.0.1   # dist/parental-control_0.0.1_linux_amd64.tar.gz
+
 # Optional checks
 go test ./...
 go vet ./...
@@ -119,6 +122,29 @@ The installed fragment uses `account required pam_parentalcontrol.so ...`, which
 is fail-closed: if `pcd` is unreachable, logins are denied. Edit
 `/etc/pam.d/parental-control` and set `fail_open=1` only if availability matters
 more than enforcement.
+
+### From a release tarball
+
+If you downloaded `parental-control_<version>_linux_amd64.tar.gz` from the
+releases page, the archive contains built binaries, the PAM module, and an
+installer. Go and gcc are not needed on the target machine.
+
+```sh
+tar -xzf parental-control_0.0.1_linux_amd64.tar.gz
+cd parental-control_0.0.1_linux_amd64
+sudo ./install.sh
+```
+
+The installer creates the `parental-control-web` user if missing, installs the
+binaries under `/usr/local/bin`, auto-detects the PAM module directory, and
+installs the units, PAM fragment, example configs and docs. It keeps existing
+files in `/etc/parental-control` and never edits `/etc/pam.d/common-account`.
+Then continue with steps 3-7 above (password hash, services, PAM include).
+
+`sudo make install` is equivalent. Use `./install.sh --help` for `--prefix`,
+`--destdir`, `--pam-dir`, `--systemd-dir` and `--no-user`. Passing
+`--destdir DIR` stages the install without root, which is useful for packaging
+and tests.
 
 ### Recovery if logins break
 

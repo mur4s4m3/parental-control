@@ -101,6 +101,7 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 `pam/` C module · `packaging/` systemd units, PAM fragment and release Makefile ·
 `config/` examples · `scripts/install-release.sh` tarball installer ·
 `docs/SECURITY.md` threat model · `docs/STATUS.md` current state/handoff ·
+`docs/releases/` release notes · `CHANGELOG.md` release history ·
 `scripts/smoke.sh` end-to-end test.
 
 See `README.md` for install/recovery, `docs/SECURITY.md` for the threat model and

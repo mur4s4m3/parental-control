@@ -1,15 +1,18 @@
 # Status and handoff
 
-Updated: 2026-11-07
+Updated: 2026-11-08
 
 This note records what is done, what was actually verified, and what remains.
 `AGENTS.md` is the durable contributor guide; this file is the snapshot.
 
 ## Current state
 
-The repository is a **source-only, complete first-pass scaffold**. No build
-artifacts are checked in (`bin/`, `pam/*.so` are absent and ignored). It is
-tracked in git at `github.com/mur4s4m3/parental-control` (`main`).
+The repository is a **source-only scaffold**. No build artifacts are checked in
+(`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
+git at `github.com/mur4s4m3/parental-control` (`main`).
+
+`v0.0.1` is published as a GitHub Release (private repository) with a
+self-installing Linux amd64 archive. See **Releases** below.
 
 Implemented:
 
@@ -24,8 +27,13 @@ Implemented:
   week start, nil = unlimited vs. zero = deny).
 - `internal/store` — embedded schema and queries on `modernc.org/sqlite`.
 - `internal/logind` — D-Bus on Linux, build-tagged stubs elsewhere.
-- `packaging/`, `config/`, `docs/SECURITY.md`, `README.md`, `AGENTS.md`,
-  `scripts/smoke.sh`.
+- `scripts/install-release.sh` — installer for release tarballs (`install.sh` in the
+  archive); creates the web user, installs files, preserves existing configs and
+  never edits `/etc/pam.d/common-account`.
+- `make release VERSION=x.y.z` — builds `dist/parental-control_*_linux_amd64.tar.gz`
+  with the installer, archive Makefile and `SHA256SUMS`.
+- `packaging/`, `config/`, `docs/SECURITY.md`, `docs/STATUS.md`,
+  `CHANGELOG.md`, `README.md`, `AGENTS.md`, `scripts/smoke.sh`.
 
 ## Verified locally (WSL, Debian 12)
 
@@ -41,6 +49,9 @@ All of the following were run and passed:
 | Static Go binaries | `make build`; `ldd bin/pcd` → "not a dynamic executable" |
 | PAM module | `make pam` with `libpam0g-dev` |
 | Install layout | `make install DESTDIR=/tmp/pc-install` |
+| Release build | `make release VERSION=0.0.1` |
+| Tarball installer | `install.sh --destdir /tmp/pc-stage --no-user`, plus archive `make install DESTDIR=...` |
+| Release asset | downloaded `v0.0.1` archive; `sha256sum -c` OK |
 | End-to-end | `bash scripts/smoke.sh` |
 
 Smoke test result:
@@ -55,6 +66,37 @@ smoke test OK
 The smoke test uses temporary config/database/sockets, a throwaway bcrypt hash
 and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 `/etc/pam.d` and removes its temp directory.
+
+## Releases
+
+`v0.0.1` (2026-11-08) is published as a GitHub Release. The repository is
+private, so the page requires the owner's credentials.
+
+- `parental-control_0.0.1_linux_amd64.tar.gz` — static `pcd`/`pcweb`, PAM module,
+  units, PAM fragment, example configs, docs, `install.sh`, archive `Makefile`.
+- `SHA256SUMS` — SHA-256
+  `710c382ee6d0020124b39b47547a6aab4fc2fd02d386a1a07ef590cd7e7087db`.
+
+Release notes are kept in `docs/releases/v0.0.1.md` so they survive the
+gitignored `dist/` directory.
+
+The binary asset was refreshed after the tag to include `install.sh`; the tag
+`v0.0.1` itself points at `230c3b3`. Future releases should tag the commit that
+contains the packaging changes.
+
+To publish a new release:
+
+```sh
+make release VERSION=x.y.z
+cp dist/release-notes-vx.y.z.md docs/releases/vx.y.z.md   # or write the notes first
+git tag -a vx.y.z -m "vx.y.z"
+git push origin vx.y.z
+gh release create vx.y.z dist/parental-control_x.y.z_linux_amd64.tar.gz \
+  dist/SHA256SUMS --title vx.y.z --notes-file docs/releases/vx.y.z.md
+```
+
+Keep credentials out of the repository; use `gh auth login` or a short-lived
+`GH_TOKEN`.
 
 ## Not verified yet
 
@@ -73,8 +115,8 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 ## Next steps: Zorin OS VM (VMware)
 
 1. Snapshot the VM before any PAM change.
-2. Create the web user and directories, generate a real bcrypt hash, install
-   with `make install` (see `README.md`).
+2. Install from the `v0.0.1` tarball (`sudo ./install.sh`) or a checkout
+   (`sudo make install`); generate a real bcrypt hash.
 3. Create a dedicated child account **without sudo**; keep the admin account
    unmanaged.
 4. Keep a root TTY open (Ctrl+Alt+F3) or a second SSH session.
@@ -93,14 +135,19 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
   `wsl.exe -e sh -lc "cd /mnt/f/dev/parentalControl && ..."`.
 - WSL has Go 1.27.3; `go.mod` stays at `go 1.22`. Do not let `go mod tidy`
   raise it (see the dependency pinning note in `AGENTS.md`).
-- `libpam0g-dev` is installed in WSL so `make pam` works there.
-- Go caches were cleaned on 2026-11-07: the build/test cache
+- `libpam0g-dev` (1.5.2-6+deb12u2) and `gh` (2.23.0) are installed in WSL so
+  `make pam` and release publishing work there.
+- Go caches were last cleaned on 2026-11-08: the build/test cache
   (`~/.cache/go-build`) was cleared and the `go1.22.12` toolchain directory was
   removed. The module cache (`~/go/pkg/mod`, ~1.1 GB) is intentionally kept so
   builds stay offline; remove it with `go clean -modcache` if space is needed.
   `GOTOOLCHAIN=go1.22.12 go test ./...` will re-download the toolchain.
+- `gh` was used only with an inline `GH_TOKEN`; it is not logged in and has no
+  stored config (`~/.config/gh` does not exist).
 
 ## Housekeeping
 
 - History lives at `github.com/mur4s4m3/parental-control`; commit and push from
-  WSL. `.gitignore` already excludes `bin/` and `pam/*.so`.
+  WSL. `.gitignore` excludes `bin/`, `dist/`, `*.so` and local `*.db*` files.
+- `dist/` holds the locally built `v0.0.1` archive, checksum and release notes;
+  it is not tracked. The published release is the source of truth.

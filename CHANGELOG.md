@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.0.1 — 2026-11-08
+
+First release.
+
+- `pcd` root daemon: PAM account checks, systemd-logind session reconciliation,
+  per-account daily/weekly usage, grace period and terminate/lock enforcement,
+  SQLite storage and the admin socket.
+- `pam_parentalcontrol.so`: account-phase PAM module over a root-only Unix
+  socket with `SO_PEERCRED`, fail-closed defaults and `cron,crond,atd` exempt.
+- `pcweb`: unprivileged admin UI with bcrypt login, CSRF protection, per-IP rate
+  limiting, account budgets, weekly schedules, recent usage and session
+  termination.
+- Pure schedule/budget engine (local time, overnight windows, Monday week
+  start, nil = unlimited vs. zero = deny).
+- Linux amd64 release archive with static binaries, PAM module, systemd units,
+  PAM fragment, example configs, docs, `install.sh` and a root `Makefile`.
+- `make release VERSION=x.y.z` builds the archive and `SHA256SUMS`.
+
+Verified with `gofmt`, `go vet`, `go test ./...`, `go test -race ./...`, Go
+1.22.12 and 1.27.3, a Windows cross-build, PAM module compilation, a staged
+install, and the end-to-end smoke test. Real logind enforcement and a live PAM
+stack still need testing on the Zorin OS VM.

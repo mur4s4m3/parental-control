@@ -171,6 +171,9 @@ fi
 if [ -e "$SRC_DIR/share/doc/parental-control/STATUS.md" ]; then
     install -Dm0644 "$SRC_DIR/share/doc/parental-control/STATUS.md" "$DOC_DIR/STATUS.md"
 fi
+if [ -e "$SRC_DIR/share/doc/parental-control/CHANGELOG.md" ]; then
+    install -Dm0644 "$SRC_DIR/share/doc/parental-control/CHANGELOG.md" "$DOC_DIR/CHANGELOG.md"
+fi
 
 install -d -m0700 "$STATE_DIR"
 install -d -m0755 "$RUNTIME_DIR"

@@ -176,12 +176,16 @@ internal/ipc              PAM text protocol and admin JSON protocol
 internal/service          orchestration and enforcement
 internal/webui            embedded templates/CSS
 pam/                      C PAM module + Makefile
-packaging/                systemd units and PAM snippet
+packaging/                systemd units, PAM snippet, release Makefile
 config/                   example configs
 docs/SECURITY.md          threat model
 docs/STATUS.md            current state and next steps
+docs/releases/            per-version release notes
+CHANGELOG.md              release history
+scripts/install-release.sh  installer shipped in release tarballs
 scripts/smoke.sh          end-to-end smoke test
 ```
 
 See `AGENTS.md` for contributor/agent notes, `docs/SECURITY.md` for the threat
-model and `docs/STATUS.md` for what is verified and what remains.
+model, `docs/STATUS.md` for what is verified and what remains, and
+`CHANGELOG.md` for release history.

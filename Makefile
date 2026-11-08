@@ -63,7 +63,9 @@ install-units:
 
 install-docs:
 	install -Dm0644 README.md $(DESTDIR)/usr/share/doc/parental-control/README.md
+	install -Dm0644 CHANGELOG.md $(DESTDIR)/usr/share/doc/parental-control/CHANGELOG.md
 	install -Dm0644 docs/SECURITY.md $(DESTDIR)/usr/share/doc/parental-control/SECURITY.md
+	install -Dm0644 docs/STATUS.md $(DESTDIR)/usr/share/doc/parental-control/STATUS.md
 
 config-examples:
 	install -d -m0755 $(DESTDIR)/etc/parental-control
@@ -97,7 +99,7 @@ release: test
 	install -m0644 packaging/pam.d/parental-control "$$stage/etc/pam.d/"; \
 	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-web.service "$$stage/etc/systemd/system/"; \
 	install -m0644 config/config.toml.example config/web.toml.example "$$stage/etc/parental-control/"; \
-	install -m0644 README.md docs/SECURITY.md docs/STATUS.md "$$stage/share/doc/parental-control/"; \
+	install -m0644 README.md CHANGELOG.md docs/SECURITY.md docs/STATUS.md "$$stage/share/doc/parental-control/"; \
 	install -m0755 scripts/install-release.sh "$$stage/install.sh"; \
 	install -m0644 packaging/release/Makefile "$$stage/Makefile"; \
 	printf '%s\n' "$(VERSION)" > "$$stage/VERSION"; \

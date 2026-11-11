@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.3   # dist/parental-control_0.0.3_linux_amd64.tar.gz
+make release VERSION=0.0.4   # dist/parental-control_0.0.4_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -134,8 +134,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.3_linux_amd64.tar.gz
-cd parental-control_0.0.3_linux_amd64
+tar -xzf parental-control_0.0.4_linux_amd64.tar.gz
+cd parental-control_0.0.4_linux_amd64
 sudo ./install.sh
 ```
 
@@ -167,6 +167,40 @@ and tests.
 Budget accounting starts when `pcd` sees a logind session. Time while the screen is locked still
 counts, because the session remains active. Sessions are terminated (or locked, with `on_expiry = "lock"`)
 after `grace_seconds` once the budget is exhausted or the window closes.
+
+## Logs
+
+`pcd` writes to the journal and logs every decision that affects a login or a
+session. Use `journalctl -u parental-control -f` while testing.
+
+| Message | When |
+|---|---|
+| `pam login allowed` / `pam login denied` | every PAM account check (the refusal includes `reason`) |
+| `session started` / `session ended` | a managed account's logind session appears or disappears |
+| `session budget nearly used` | less than 5 minutes of budget remain (once per crossing) |
+| `session over limit; grace period started` | the budget or allowed window ended; `grace_s` counts down before enforcement |
+| `session action applied` | `terminate` or `lock` succeeded for one session |
+| `session action failed` | logind rejected the action (the error is logged) |
+| `enforced session limit` | all sessions of an account were handled |
+| `session terminated by admin` | an admin used the web UI's terminate button |
+| `session heartbeat` + `active user` | every 5 minutes while someone is logged in |
+
+The heartbeat reports the total logind sessions (managed and unmanaged) and,
+for each managed account with a session, the time used today and this week and
+the remaining budget. No sessions means no heartbeat.
+
+Examples:
+
+```sh
+# Only session-management events, without the 5-minute heartbeat
+journalctl -u parental-control | grep -E 'session (started|ended|action|over limit)|enforced'
+
+# Everything that happened to one account today
+journalctl -u parental-control --since today | grep 'user=kid'
+
+# Watch the heartbeat and the remaining budget
+journalctl -u parental-control -f | grep -E 'heartbeat|active user|nearly used'
+```
 
 ## Layout
 

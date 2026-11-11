@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.4 — 2026-11-11
+
+### Added
+
+- Journal logging for the whole session lifecycle: PAM allow/deny decisions,
+  `session started` / `session ended`, per-session `terminate`/`lock` actions and
+  failures, and admin-initiated terminations.
+- A warning when a managed account has less than 5 minutes of budget left. It is
+  logged once per crossing, so raising the budget or starting a new day resets it.
+- A 5-minute heartbeat (`session heartbeat` and one `active user` line per
+  managed account) with the number of logged-in sessions and the used/remaining
+  time.
+- Tests with a fake `logind.Manager` that assert these log events.
+
 ## 0.0.3 — 2026-11-11
 
 ### Fixed

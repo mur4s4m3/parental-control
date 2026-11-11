@@ -31,17 +31,33 @@ type Service struct {
 
 	lastTick time.Time
 	expiring map[int64]time.Time
+
+	knownSessions   map[string]logind.Session
+	sessionsSeen    bool
+	lastStatusLog   time.Time
+	lowBudgetWarned map[int64]bool
 }
+
+// Log cadence and thresholds for the journal.
+const (
+	// statusInterval controls the "who is logged in" heartbeat.
+	statusInterval = 5 * time.Minute
+	// expiryWarning is how much budget must remain before warning that the
+	// session is about to run out.
+	expiryWarning = 5 * time.Minute
+)
 
 func New(cfg *config.Config, st *store.Store, lm logind.Manager, version string) *Service {
 	return &Service{
-		cfg:      cfg,
-		store:    st,
-		logind:   lm,
-		version:  version,
-		sessions: auth.New(cfg.SessionTTL()),
-		started:  time.Now(),
-		expiring: map[int64]time.Time{},
+		cfg:             cfg,
+		store:           st,
+		logind:          lm,
+		version:         version,
+		sessions:        auth.New(cfg.SessionTTL()),
+		started:         time.Now(),
+		expiring:        map[int64]time.Time{},
+		knownSessions:   map[string]logind.Session{},
+		lowBudgetWarned: map[int64]bool{},
 	}
 }
 
@@ -55,6 +71,7 @@ func (s *Service) CheckPAM(ctx context.Context, username string) (ipc.PAMDecisio
 		return ipc.PAMDecision{}, err
 	}
 	if !ok {
+		slog.Debug("pam check: unmanaged account", "user", username)
 		return ipc.PAMDecision{Allowed: true, Message: "unmanaged account"}, nil
 	}
 	d, err := s.evaluate(ctx, acct, time.Now())
@@ -64,6 +81,15 @@ func (s *Service) CheckPAM(ctx context.Context, username string) (ipc.PAMDecisio
 	remaining := int64(0)
 	if d.HasLimit {
 		remaining = int64(d.Remaining / time.Second)
+	}
+	if d.Allowed {
+		attrs := []any{"user", username, "reason", d.Reason}
+		if d.HasLimit {
+			attrs = append(attrs, "remaining_s", remaining)
+		}
+		slog.Info("pam login allowed", attrs...)
+	} else {
+		slog.Warn("pam login denied", "user", username, "reason", d.Reason)
 	}
 	return ipc.PAMDecision{Allowed: d.Allowed, RemainingSeconds: remaining, Message: d.Reason}, nil
 }
@@ -108,6 +134,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	}
 
 	byAccount := make(map[int64][]logind.Session)
+	current := make(map[string]logind.Session)
 	records := make([]store.Session, 0, len(sessions))
 	for _, sess := range sessions {
 		acct, ok, err := s.store.GetAccount(ctx, sess.Username)
@@ -118,6 +145,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 			continue
 		}
 		byAccount[acct.ID] = append(byAccount[acct.ID], sess)
+		current[sess.ID] = sess
 		records = append(records, store.Session{
 			ID:        sess.ID,
 			AccountID: acct.ID,
@@ -127,6 +155,8 @@ func (s *Service) Sweep(ctx context.Context) error {
 	if err := s.store.ReconcileSessions(ctx, records); err != nil {
 		return fmt.Errorf("reconcile sessions: %w", err)
 	}
+	s.logSessionChanges(current)
+
 	// Drop grace timers for accounts that no longer have a session.
 	for accountID := range s.expiring {
 		if len(byAccount[accountID]) == 0 {
@@ -135,6 +165,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	}
 
 	day := now.Format("2006-01-02")
+	states := make([]accountState, 0, len(byAccount))
 	for accountID, accountSessions := range byAccount {
 		acct, ok, err := s.store.GetAccountByID(ctx, accountID)
 		if err != nil {
@@ -150,46 +181,169 @@ func (s *Service) Sweep(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		states = append(states, accountState{acct: acct, sessions: accountSessions, decision: d})
 		if d.Allowed {
 			delete(s.expiring, accountID)
+			s.warnLowBudget(acct, d)
 			continue
 		}
 
 		firstDenied, seen := s.expiring[accountID]
 		if !seen {
 			s.expiring[accountID] = now
-			slog.Info("session over limit; grace period started",
-				"user", acct.Username, "reason", d.Reason, "grace_s", int(s.cfg.Grace()/time.Second))
+			slog.Warn("session over limit; grace period started",
+				"user", acct.Username,
+				"sessions", len(accountSessions),
+				"reason", d.Reason,
+				"grace_s", int(s.cfg.Grace()/time.Second))
 			_ = s.store.Audit(ctx, &accountID, "limit_reached", d.Reason)
 			continue
 		}
 		if now.Sub(firstDenied) < s.cfg.Grace() {
 			continue
 		}
-		if err := s.enforce(ctx, accountSessions); err != nil {
+		if err := s.enforce(ctx, acct, accountSessions, d.Reason); err != nil {
 			slog.Error("enforcement failed", "user", acct.Username, "err", err)
 			continue
 		}
 		delete(s.expiring, accountID)
+		delete(s.lowBudgetWarned, accountID)
 		detail := fmt.Sprintf("%s: %s", s.cfg.Daemon.OnExpiry, d.Reason)
 		_ = s.store.Audit(ctx, &accountID, "enforced", detail)
-		slog.Info("enforced session limit", "user", acct.Username, "action", s.cfg.Daemon.OnExpiry, "reason", d.Reason)
+		slog.Warn("enforced session limit",
+			"user", acct.Username,
+			"action", s.cfg.Daemon.OnExpiry,
+			"sessions", len(accountSessions),
+			"reason", d.Reason)
 	}
+	s.logStatus(ctx, now, states, len(sessions))
 	return nil
 }
 
-func (s *Service) enforce(ctx context.Context, sessions []logind.Session) error {
+type accountState struct {
+	acct     store.Account
+	sessions []logind.Session
+	decision policy.Decision
+}
+
+// warnLowBudget logs once when an account enters the last minutes of its
+// budget. The flag clears when the remaining time grows again (new day or an
+// admin increase), so there is one warning per crossing.
+func (s *Service) warnLowBudget(acct store.Account, d policy.Decision) {
+	if !d.HasLimit || d.Remaining > expiryWarning {
+		delete(s.lowBudgetWarned, acct.ID)
+		return
+	}
+	if s.lowBudgetWarned[acct.ID] {
+		return
+	}
+	s.lowBudgetWarned[acct.ID] = true
+	slog.Warn("session budget nearly used; enforcement follows when it reaches zero",
+		"user", acct.Username,
+		"remaining", d.Remaining.Round(time.Second))
+}
+
+// logSessionChanges reports logind sessions that appeared or disappeared since
+// the previous sweep. The first sweep only records the baseline.
+func (s *Service) logSessionChanges(current map[string]logind.Session) {
+	for id, sess := range current {
+		if _, ok := s.knownSessions[id]; ok {
+			continue
+		}
+		if s.sessionsSeen {
+			slog.Info("session started", logindAttrs(sess)...)
+		}
+	}
+	for id, sess := range s.knownSessions {
+		if _, ok := current[id]; ok {
+			continue
+		}
+		slog.Info("session ended", logindAttrs(sess)...)
+	}
+	s.knownSessions = current
+	s.sessionsSeen = true
+}
+
+func logindAttrs(sess logind.Session) []any {
+	attrs := []any{"user", sess.Username, "session", sess.ID}
+	if sess.Service != "" {
+		attrs = append(attrs, "service", sess.Service)
+	}
+	if sess.Seat != "" {
+		attrs = append(attrs, "seat", sess.Seat)
+	}
+	return attrs
+}
+
+// logStatus writes a heartbeat every statusInterval listing who is logged in
+// and how much budget the managed accounts have left. allSessions is the total
+// number of logind sessions, including unmanaged accounts.
+func (s *Service) logStatus(ctx context.Context, now time.Time, states []accountState, allSessions int) {
+	if allSessions == 0 {
+		return
+	}
+	if !s.lastStatusLog.IsZero() && now.Sub(s.lastStatusLog) < statusInterval {
+		return
+	}
+	s.lastStatusLog = now
+	managedSessions := 0
+	for _, st := range states {
+		managedSessions += len(st.sessions)
+	}
+	slog.Info("session heartbeat",
+		"sessions", allSessions,
+		"managed_sessions", managedSessions,
+		"unmanaged_sessions", allSessions-managedSessions,
+		"online_accounts", len(states))
+	for _, st := range states {
+		rules, err := s.rulesFor(ctx, st.acct, now)
+		if err != nil {
+			slog.Warn("session heartbeat: cannot read usage", "user", st.acct.Username, "err", err)
+			continue
+		}
+		attrs := []any{
+			"user", st.acct.Username,
+			"sessions", len(st.sessions),
+			"today_min", int64(rules.TodayUsed / time.Minute),
+			"week_min", int64(rules.WeekUsed / time.Minute),
+		}
+		if st.decision.HasLimit {
+			attrs = append(attrs, "remaining_min", int64(st.decision.Remaining/time.Minute))
+		} else {
+			attrs = append(attrs, "remaining_min", "unlimited")
+		}
+		slog.Info("active user", attrs...)
+	}
+}
+
+func (s *Service) enforce(ctx context.Context, acct store.Account, sessions []logind.Session, reason string) error {
+	action := "terminate"
+	if s.cfg.Daemon.OnExpiry == "lock" {
+		action = "lock"
+	}
 	var errs []error
 	for _, sess := range sessions {
 		var err error
-		if s.cfg.Daemon.OnExpiry == "lock" {
+		if action == "lock" {
 			err = s.logind.LockSession(ctx, sess.ID)
 		} else {
 			err = s.logind.TerminateSession(ctx, sess.ID)
 		}
 		if err != nil {
+			slog.Error("session action failed",
+				"action", action,
+				"user", acct.Username,
+				"session", sess.ID,
+				"err", err)
 			errs = append(errs, err)
+			continue
 		}
+		slog.Info("session action applied",
+			"action", action,
+			"user", acct.Username,
+			"session", sess.ID,
+			"service", sess.Service,
+			"reason", reason)
 	}
 	return errors.Join(errs...)
 }
@@ -367,9 +521,17 @@ func (s *Service) adminTerminate(ctx context.Context, req ipc.AdminRequest) ipc.
 			continue
 		}
 		if err := s.logind.TerminateSession(ctx, sess.ID); err != nil {
+			slog.Error("admin termination failed",
+				"user", acct.Username,
+				"session", sess.ID,
+				"err", err)
 			return fail(err.Error())
 		}
 		terminated++
+		slog.Info("session terminated by admin",
+			"user", acct.Username,
+			"session", sess.ID,
+			"service", sess.Service)
 	}
 	_ = s.store.Audit(ctx, &acct.ID, "terminated_by_admin", fmt.Sprintf("%d sessions", terminated))
 	return ok()

@@ -1,6 +1,6 @@
 # Status and handoff
 
-Updated: 2026-11-08
+Updated: 2026-11-11
 
 This note records what is done, what was actually verified, and what remains.
 `AGENTS.md` is the durable contributor guide; this file is the snapshot.
@@ -11,9 +11,11 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.3` is the current GitHub Release (private repository); `v0.0.1` was the
-first and `v0.0.2` fixed logind session listing. All ship a self-installing Linux
-amd64 archive. See **Releases** below.
+`v0.0.4` is the current GitHub Release (private repository). It adds journal
+logging for session management, expiry warnings and a 5-minute logged-in
+heartbeat. `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
+logind session listing and `v0.0.1` was the first. All ship a self-installing
+Linux amd64 archive. See **Releases** below.
 
 Implemented:
 
@@ -28,6 +30,9 @@ Implemented:
   week start, nil = unlimited vs. zero = deny).
 - `internal/store` — embedded schema and queries on `modernc.org/sqlite`.
 - `internal/logind` — D-Bus on Linux, build-tagged stubs elsewhere.
+- Journal logging for PAM decisions, session start/end, near-expiry warnings,
+  terminate/lock actions and a 5-minute logged-in heartbeat (see the Logs
+  section in `README.md`).
 - `scripts/install-release.sh` — installer for release tarballs (`install.sh` in the
   archive); creates the web user, installs files, preserves existing configs and
   never edits `/etc/pam.d/common-account`.
@@ -70,14 +75,15 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.3` (2026-11-11) is the current release; `v0.0.2` fixed logind session
-listing and `v0.0.1` (2026-11-08) was the first. The repository is private, so
-the release pages require the owner's credentials.
+`v0.0.4` (2026-11-11) is the current release. It adds journal logging: PAM
+allow/deny decisions, session start/end, near-expiry warnings, terminate/lock
+actions and a 5-minute logged-in heartbeat. Notes:
+`docs/releases/v0.0.4.md`.
 
-`v0.0.3` fixes the installer: `web.toml` is group-owned by
+`v0.0.3` fixed the installer: `web.toml` is group-owned by
 `parental-control-web` so `pcweb` can read it, the group is created and passed to
-`useradd`, and `systemctl daemon-reload` runs automatically. Notes:
-`docs/releases/v0.0.3.md`.
+`useradd`, and `systemctl daemon-reload` runs automatically. `v0.0.2` fixed
+logind session listing and `v0.0.1` (2026-11-08) was the first.
 
 Each archive contains static `pcd`/`pcweb`, the PAM module, units, PAM fragment,
 example configs, docs, `install.sh` and an archive `Makefile`, plus a
@@ -114,7 +120,7 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 ## Next steps: Zorin OS VM (VMware)
 
 1. Snapshot the VM before any PAM change.
-2. Install from the `v0.0.1` tarball (`sudo ./install.sh`) or a checkout
+2. Install from the `v0.0.4` tarball (`sudo ./install.sh`) or a checkout
    (`sudo make install`); generate a real bcrypt hash.
 3. Create a dedicated child account **without sudo**; keep the admin account
    unmanaged.

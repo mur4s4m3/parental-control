@@ -528,6 +528,54 @@ func TestGraceZeroDoesNotWarn(t *testing.T) {
 	notifier.assertEmpty(t)
 }
 
+func TestSweepWarnsAboutAutologinSessionOnce(t *testing.T) {
+	ctx := context.Background()
+	lm := &fakeLogind{sessions: []logind.Session{{ID: "c1", Username: "kid", UID: 1001, Service: "gdm-autologin"}}}
+	svc, st, logs := newLoggingService(t, lm, func(cfg *config.Config) {
+		cfg.Daemon.GraceSeconds = 0
+	})
+	if _, err := st.UpsertAccount(ctx, "kid", true, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := logs.find("logged in automatically")
+	if !strings.Contains(line, "user=kid") || !strings.Contains(line, "service=gdm-autologin") {
+		t.Fatalf("unexpected autologin warning: %q", line)
+	}
+	if n := logs.count("logged in automatically"); n != 1 {
+		t.Fatalf("autologin warning logged %d times, want 1", n)
+	}
+
+	// A password login afterwards must not repeat the warning.
+	lm.sessions = []logind.Session{{ID: "c2", Username: "kid", UID: 1001, Service: "sddm"}}
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.count("logged in automatically"); n != 1 {
+		t.Fatalf("autologin warning repeated for a normal session: %d", n)
+	}
+}
+
+func TestSweepDoesNotWarnForPasswordLogin(t *testing.T) {
+	ctx := context.Background()
+	lm := &fakeLogind{sessions: []logind.Session{{ID: "c1", Username: "kid", UID: 1001, Service: "gdm-password"}}}
+	svc, st, logs := newLoggingService(t, lm, nil)
+	if _, err := st.UpsertAccount(ctx, "kid", true, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.count("logged in automatically"); n != 0 {
+		t.Fatalf("unexpected autologin warning for a password login")
+	}
+}
+
 func TestHumanDuration(t *testing.T) {
 	cases := []struct {
 		in   time.Duration

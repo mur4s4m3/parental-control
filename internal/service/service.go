@@ -38,6 +38,7 @@ type Service struct {
 	lastStatusLog   time.Time
 	lowBudgetWarned map[int64]bool
 	notifier        notify.Notifier
+	autologinWarned map[int64]bool
 }
 
 // Log cadence and thresholds for the journal.
@@ -61,6 +62,7 @@ func New(cfg *config.Config, st *store.Store, lm logind.Manager, version string)
 		knownSessions:   map[string]logind.Session{},
 		lowBudgetWarned: map[int64]bool{},
 		notifier:        notify.New(),
+		autologinWarned: map[int64]bool{},
 	}
 }
 
@@ -180,6 +182,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 		if err := s.store.AddUsage(ctx, accountID, day, int64(elapsed/time.Second)); err != nil {
 			return fmt.Errorf("record usage: %w", err)
 		}
+		s.warnAutologinSessions(acct, accountSessions)
 		d, err := s.evaluate(ctx, acct, now)
 		if err != nil {
 			return err
@@ -320,6 +323,35 @@ func (s *Service) logStatus(ctx context.Context, now time.Time, states []account
 		}
 		slog.Info("active user", attrs...)
 	}
+}
+
+// warnAutologinSessions explains once per account why an off-hours login can
+// still succeed: sessions created by gdm-autologin/lightdm-autologin never pass
+// through the common-account stack, so PAM cannot deny them.
+func (s *Service) warnAutologinSessions(acct store.Account, sessions []logind.Session) {
+	service := ""
+	for _, sess := range sessions {
+		if isAutologinService(sess.Service) {
+			service = sess.Service
+			break
+		}
+	}
+	if service == "" {
+		delete(s.autologinWarned, acct.ID)
+		return
+	}
+	if s.autologinWarned[acct.ID] {
+		return
+	}
+	s.autologinWarned[acct.ID] = true
+	slog.Warn("managed account was logged in automatically; the PAM login check does not cover autologin services",
+		"user", acct.Username, "service", service,
+		"effect", "the session is allowed and then terminated or locked after the grace period",
+		"fix", "disable automatic login or wire that PAM service with install.sh --enable-pam")
+}
+
+func isAutologinService(service string) bool {
+	return strings.Contains(strings.ToLower(service), "autologin")
 }
 
 // warnExpiry shows a desktop dialog explaining the upcoming enforcement. It

@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.5   # dist/parental-control_0.0.5_linux_amd64.tar.gz
+make release VERSION=0.0.6   # dist/parental-control_0.0.6_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -125,6 +125,10 @@ If `/etc/pam.d/common-account` does not exist, the PAM layout is non-standard:
 check `ls /etc/pam.d/` and add the same include to the services you actually use
 (`/etc/pam.d/login`, `/etc/pam.d/gdm-password`, `/etc/pam.d/sshd`, ...).
 
+Confirm the hook is effective with `sudo pcd -check-pam`. It lists the services
+that reach the module and warns when an `*-autologin` service does not: an
+automatic login never enters the `common-account` stack, so it cannot be refused.
+
 The installed fragment uses `account required pam_parentalcontrol.so ...`, which
 is fail-closed: if `pcd` is unreachable, logins are denied. Edit
 `/etc/pam.d/parental-control` and set `fail_open=1` only if availability matters
@@ -137,8 +141,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.5_linux_amd64.tar.gz
-cd parental-control_0.0.5_linux_amd64
+tar -xzf parental-control_0.0.6_linux_amd64.tar.gz
+cd parental-control_0.0.6_linux_amd64
 
 # Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
@@ -163,9 +167,42 @@ and tests.
 ### Recovery if logins break
 
 1. Keep or open a root TTY (Ctrl+Alt+F3) or boot a recovery shell.
-2. Remove the `@include parental-control` line from `/etc/pam.d/common-account`.
+2. Remove the `@include parental-control` line from `/etc/pam.d/common-account`
+   (and from any `/etc/pam.d/*-autologin` file the installer changed; each one
+   has a `.parental-control.bak.<timestamp>` next to it).
 3. Run `sudo pam-auth-update` if needed; log in again.
 4. Fix the daemon: `journalctl -u parental-control -e`, `systemctl status parental-control`, and check socket permissions.
+
+### "The login is not refused; the session just closes after a few seconds"
+
+That is the expected behavior when the PAM account check is not in the login
+path. The daemon still denies the *session* (`pcd` terminates it after
+`grace_seconds`, which is immediate when `grace_seconds = 0`), but the login
+itself was allowed before PAM ever consulted it.
+
+`sudo pcd -check-pam` prints exactly what is missing:
+
+```
+PAM configuration directory: /etc/pam.d
+login checks:                NOT ACTIVE
+  No PAM service includes the parental-control module, ...
+autologin:                   gdm-autologin (no login check)
+```
+
+Two common causes:
+
+1. **The include was never added.** Add `@include parental-control` to
+   `/etc/pam.d/common-account`, or rerun the installer with `--enable-pam`.
+2. **Automatic login is on.** `gdm-autologin`, `lightdm-autologin` and
+   `sddm-autologin` do not include `common-account`, so they skip the check
+   entirely. Either disable automatic login in the display-manager settings, or
+   run `sudo ./install.sh --enable-pam`, which also appends the include to the
+   autologin services it finds. `pcd` logs
+   `managed account was logged in automatically; ...` when it sees such a
+   session.
+
+`pcd` also reports this at startup: a missing hook logs
+`pam login check is not wired into any PAM service` as a warning.
 
 ## Using it
 
@@ -192,6 +229,9 @@ session. Use `journalctl -u parental-control -f` while testing.
 | Message | When |
 |---|---|
 | `pam login allowed` / `pam login denied` | every PAM account check for a managed account (the refusal includes `reason`) |
+| `pam login check active` / `pam login check is not wired into any PAM service` | once at startup: whether a login can actually be refused |
+| `autologin PAM services bypass the login check` | once at startup, when an autologin service exists without the hook |
+| `managed account was logged in automatically` | once per account when an autologin session is seen (it skips PAM) |
 | `session started` / `session ended` | a managed account's logind session appears or disappears |
 | `session budget nearly used` | less than 5 minutes of budget remain (once per crossing) |
 | `session over limit; grace period started` | the budget or allowed window ended; `grace_s` counts down before enforcement |
@@ -228,6 +268,7 @@ internal/store            SQLite schema and queries
 internal/policy           pure schedule/budget engine (unit tested)
 internal/logind           logind D-Bus (Linux) behind an interface
 internal/notify           grace-period dialog/notification to the desktop (Linux) behind an interface
+internal/pamhook          scans /etc/pam.d to prove a login actually reaches the PAM module
 internal/ipc              PAM text protocol and admin JSON protocol
 internal/service          orchestration and enforcement
 internal/webui            embedded templates/CSS

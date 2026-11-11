@@ -68,6 +68,13 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 - PAM gates login only. `pcd` reconciles logind sessions and after `grace_seconds`
   terminates (`on_expiry = "terminate"`) or locks (`"lock"`) all sessions of the account.
+- A login is only refused when the PAM account hook is in that login's path. Adding the
+  include to `common-account` does **not** cover `gdm-autologin`, `lightdm-autologin`,
+  `sddm-autologin`, ... they have their own account stack. `internal/pamhook` resolves
+  `@include` chains to prove which services reach the module; `pcd` runs it at startup and
+  `pcd -check-pam` prints it. When a managed session comes from an autologin service,
+  `pcd` warns once per account. Do not remove that warning: it is the only signal that a
+  password-less login skipped the check.
 - When `grace_seconds > 0`, `pcd` warns the affected user before enforcing: `zenity`
   dialog when the account has a graphical session, else a desktop notification over
   the user's session bus. This lives in `internal/notify` (`*_linux.go` + `*_other.go`)
@@ -84,11 +91,11 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 - A bad PAM line can lock out every login. The **default** install only drops the fragment;
   do not edit `/etc/pam.d` from code or tests. The release installer may append
-  `@include parental-control` to `/etc/pam.d/common-account` only when the operator
-  explicitly passes `--enable-pam`; it keeps a timestamped backup and refuses to add
-  the include twice. Test in the Zorin VM snapshot with a root TTY (Ctrl+Alt+F3) open,
-  and know recovery: remove `@include parental-control` from
-  `/etc/pam.d/common-account` (or restore the backup).
+  `@include parental-control` to `/etc/pam.d/common-account` and to existing
+  `*-autologin` services only when the operator explicitly passes `--enable-pam`; it keeps
+  a timestamped backup of every file and refuses to add the include twice. Test in the
+  Zorin VM snapshot with a root TTY (Ctrl+Alt+F3) open, and know recovery: remove
+  `@include parental-control` from `/etc/pam.d/common-account` (or restore the backup).
 - `account required` is fail-closed. Keep `fail_open=0` unless the user explicitly wants
   availability over enforcement.
 - Admin UI defaults to `127.0.0.1:8090`. Plain HTTP on a LAN exposes the password; use the
@@ -104,7 +111,7 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 ## Layout
 
-`cmd/{pcd,pcweb}` binaries · `internal/{config,store,policy,logind,ipc,service,webui,auth}` ·
+`cmd/{pcd,pcweb}` binaries · `internal/{config,store,policy,logind,ipc,service,webui,auth,notify,pamhook}` ·
 `pam/` C module · `packaging/` systemd units, PAM fragment and release Makefile ·
 `config/` examples · `scripts/install-release.sh` tarball installer ·
 `docs/SECURITY.md` threat model · `docs/STATUS.md` current state/handoff ·

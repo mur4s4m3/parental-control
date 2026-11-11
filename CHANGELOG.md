@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.6 — 2026-11-11
+
+### Added
+
+- `pcd -check-pam` prints whether a login can actually be refused: which PAM
+  services reach `pam_parentalcontrol.so` through `@include`, and which
+  `*-autologin` services exist without it. Exits without touching anything.
+- `pcd` logs the same report at startup: `pam login check active` or a warning
+  that no PAM service is wired, instead of leaving "the session closes a few
+  seconds after login" as the only symptom.
+- `pcd` warns once per account when a managed account's session comes from an
+  autologin service (`gdm-autologin`, `lightdm-autologin`, ...); those logins
+  never pass the account stack, so the session check is all that applies.
+- `install.sh --enable-pam` now also wires the autologin PAM services it finds,
+  with the same timestamped backups and idempotence.
+- `internal/pamhook` (Linux, portable stubs): resolves `@include` chains,
+  handles include cycles, and ignores commented-out lines.
+
+### Changed
+
+- logind sessions now record the PAM service that created them (read from the
+  `Service` property), used for the autologin warning and the audit trail.
+
 ## 0.0.5 — 2026-11-11
 
 ### Added

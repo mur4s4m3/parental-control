@@ -21,6 +21,7 @@ import (
 	"github.com/mur4s4m3/parental-control/internal/config"
 	"github.com/mur4s4m3/parental-control/internal/ipc"
 	"github.com/mur4s4m3/parental-control/internal/logind"
+	"github.com/mur4s4m3/parental-control/internal/pamhook"
 	"github.com/mur4s4m3/parental-control/internal/service"
 	"github.com/mur4s4m3/parental-control/internal/store"
 )
@@ -35,9 +36,11 @@ func main() {
 	var (
 		configPath   string
 		hashPassword bool
+		checkPAM     bool
 	)
 	flag.StringVar(&configPath, "config", "/etc/parental-control/config.toml", "path to daemon config")
 	flag.BoolVar(&hashPassword, "hash-password", false, "read a password from stdin and print its bcrypt hash")
+	flag.BoolVar(&checkPAM, "check-pam", false, "print whether PAM logins actually reach the parental-control module, then exit")
 	flag.Parse()
 
 	if hashPassword {
@@ -47,9 +50,68 @@ func main() {
 		}
 		return
 	}
+	if checkPAM {
+		fmt.Print(pamStatusText())
+		return
+	}
 	if err := run(configPath); err != nil {
 		slog.Error("daemon stopped", "err", err)
 		os.Exit(1)
+	}
+}
+
+// pamStatusText renders the PAM wiring report for `pcd -check-pam`.
+func pamStatusText() string {
+	report := pamhook.Scan(pamhook.DefaultDir)
+	var b strings.Builder
+	if report.Err != nil {
+		fmt.Fprintf(&b, "PAM configuration: %v\n", report.Err)
+		return b.String()
+	}
+	fmt.Fprintf(&b, "PAM configuration directory: %s\n", report.Dir)
+	if report.Active() {
+		fmt.Fprintf(&b, "login checks:                ACTIVE (reached from %s)\n",
+			strings.Join(report.Services, ", "))
+	} else {
+		b.WriteString("login checks:                NOT ACTIVE\n")
+		b.WriteString("  No PAM service includes the parental-control module, so an account\n")
+		b.WriteString("  outside its allowed hours is allowed to log in and only its session is\n")
+		b.WriteString("  terminated after grace_seconds.\n")
+		b.WriteString("  Fix: sudo ./install.sh --enable-pam   (or add\n")
+		b.WriteString("       '@include parental-control' to /etc/pam.d/common-account)\n")
+	}
+	if len(report.Autologin) > 0 {
+		fmt.Fprintf(&b, "autologin:                   %s (no login check)\n",
+			strings.Join(report.Autologin, ", "))
+		b.WriteString("  Sessions started by these services skip the account phase entirely.\n")
+		b.WriteString("  Either disable automatic login or rerun install.sh --enable-pam,\n")
+		b.WriteString("  which also wires the autologin services it finds.\n")
+	} else {
+		b.WriteString("autologin:                   none detected\n")
+	}
+	return b.String()
+}
+
+// logPAMStatus records at startup whether logins are actually checked. Without
+// it the only symptom of a missing include is a session that closes shortly
+// after a successful login, which is confusing.
+func logPAMStatus() {
+	report := pamhook.Scan(pamhook.DefaultDir)
+	if report.Err != nil {
+		slog.Debug("pam configuration scan failed", "err", report.Err)
+		return
+	}
+	if report.Active() {
+		slog.Info("pam login check active", "services", strings.Join(report.Services, ","))
+	} else {
+		slog.Warn("pam login check is not wired into any PAM service; off-hours logins are allowed and the session is terminated after the grace period",
+			"pam_dir", report.Dir,
+			"fix", "sudo install.sh --enable-pam (or add '@include parental-control' to /etc/pam.d/common-account)")
+	}
+	if len(report.Autologin) > 0 {
+		slog.Warn("autologin PAM services bypass the login check; managed accounts using them can log in at any time",
+			"services", strings.Join(report.Autologin, ","),
+			"fix", "disable automatic login or rerun install.sh --enable-pam")
 	}
 }
 
@@ -163,6 +225,7 @@ func run(configPath string) error {
 		"database", cfg.Daemon.Database,
 		"logind", cfg.Logind.Enabled,
 	)
+	logPAMStatus()
 
 	select {
 	case <-ctx.Done():

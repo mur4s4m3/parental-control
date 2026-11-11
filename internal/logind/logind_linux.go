@@ -10,14 +10,14 @@ import (
 )
 
 const (
-	dest      = "org.freedesktop.login1"
-	manager   = "/org/freedesktop/login1"
-	ifaceName = "org.freedesktop.login1.Manager"
+	dest         = "org.freedesktop.login1"
+	manager      = "/org/freedesktop/login1"
+	ifaceName    = "org.freedesktop.login1.Manager"
+	ifaceSession = "org.freedesktop.login1.Session"
 )
 
 type dbusManager struct {
 	conn *dbus.Conn
-	obj  dbus.BusObject
 }
 
 type sessionInfo struct {
@@ -33,7 +33,7 @@ func newPlatformManager() (Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("logind: connect to system bus: %w", err)
 	}
-	return &dbusManager{conn: conn, obj: conn.Object(dest, manager)}, nil
+	return &dbusManager{conn: conn}, nil
 }
 
 func (m *dbusManager) ListSessions(ctx context.Context) ([]Session, error) {
@@ -48,9 +48,25 @@ func (m *dbusManager) ListSessions(ctx context.Context) ([]Session, error) {
 			Username: info.User,
 			UID:      info.UID,
 			Seat:     info.Seat,
+			Service:  m.sessionService(ctx, info.Path),
 		})
 	}
 	return out, nil
+}
+
+// sessionService reads the PAM service that created the session (for example
+// "gdm-password" or "gdm-autologin"). It is diagnostic only: a failure leaves
+// the field empty and never breaks the sweep.
+func (m *dbusManager) sessionService(ctx context.Context, path dbus.ObjectPath) string {
+	if path == "" {
+		return ""
+	}
+	var value dbus.Variant
+	if err := m.callOn(ctx, path, ifaceSession+".Get", ifaceSession, "Service").Store(&value); err != nil {
+		return ""
+	}
+	service, _ := value.Value().(string)
+	return service
 }
 
 func (m *dbusManager) TerminateSession(ctx context.Context, id string) error {
@@ -68,10 +84,14 @@ func (m *dbusManager) LockSession(ctx context.Context, id string) error {
 }
 
 func (m *dbusManager) call(ctx context.Context, method string, args ...any) *dbus.Call {
+	return m.callOn(ctx, manager, method, args...)
+}
+
+func (m *dbusManager) callOn(ctx context.Context, path dbus.ObjectPath, method string, args ...any) *dbus.Call {
 	// godbus has no context-aware Call on all versions; D-Bus calls against the
 	// local system bus are short. Check ctx first so shutdown is not delayed.
 	if ctx.Err() != nil {
 		return &dbus.Call{Err: ctx.Err()}
 	}
-	return m.obj.Call(method, 0, args...)
+	return m.conn.Object(dest, path).Call(method, 0, args...)
 }

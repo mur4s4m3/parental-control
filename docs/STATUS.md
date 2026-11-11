@@ -11,9 +11,11 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.5` is the current GitHub Release (private repository). It adds an opt-in
-`install.sh --enable-pam` that wires the PAM include (with a backup), and a
-desktop warning before the grace period expires. `v0.0.4` added journal
+`v0.0.6` is the current GitHub Release (private repository). It makes a missing
+PAM hook visible: `pcd -check-pam` and a startup warning report which services
+reach the module, autologin sessions are flagged, and `install.sh --enable-pam`
+now wires the `*-autologin` services too. `v0.0.5` added the opt-in installer
+PAM wiring and the grace-period desktop warning, `v0.0.4` added journal
 logging, `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
 logind session listing and `v0.0.1` was the first. All ship a self-installing
 Linux amd64 archive. See **Releases** below.
@@ -36,11 +38,17 @@ Implemented:
   section in `README.md`).
 - `internal/notify` — grace-period `zenity` dialog or desktop notification to
   the affected user; platform stubs keep Windows builds working.
-- `install.sh --enable-pam` — opt-in PAM wiring with a timestamped backup;
-  installs the fragment only by default.
+- `install.sh --enable-pam` — opt-in PAM wiring with a timestamped backup, for
+  `common-account` and for any `*-autologin` service that exists; installs the
+  fragment only by default.
+- `internal/pamhook` + `pcd -check-pam` — resolves `@include` chains under
+  `/etc/pam.d` and reports whether a login can actually be refused, and which
+  autologin services bypass the account check. `pcd` logs the same result at
+  startup and warns once per account when a session came from an autologin
+  service.
 - `scripts/install-release.sh` — installer for release tarballs (`install.sh` in the
   archive); creates the web user, installs files, preserves existing configs and
-  never edits `/etc/pam.d/common-account`.
+  edits `/etc/pam.d` only with `--enable-pam`.
 - `make release VERSION=x.y.z` — builds `dist/parental-control_*_linux_amd64.tar.gz`
   with the installer, archive Makefile and `SHA256SUMS`.
 - `packaging/`, `config/`, `docs/SECURITY.md`, `docs/STATUS.md`,
@@ -80,9 +88,13 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.5` (2026-11-11) is the current release. It adds the opt-in
-`install.sh --enable-pam` PAM wiring (timestamped backup, idempotent) and the
-grace-period desktop warning. Notes: `docs/releases/v0.0.5.md`.
+`v0.0.6` (2026-11-11) is the current release. It adds `pcd -check-pam`, a
+startup warning when no PAM service reaches the module, autologin-session
+warnings, `internal/pamhook`, and `--enable-pam` wiring for `*-autologin`
+services. Notes: `docs/releases/v0.0.6.md`.
+
+`v0.0.5` added the opt-in `install.sh --enable-pam` PAM wiring (timestamped
+backup, idempotent) and the grace-period desktop warning.
 
 `v0.0.4` added journal logging: PAM allow/deny decisions, session start/end,
 near-expiry warnings, terminate/lock actions and a 5-minute logged-in
@@ -116,7 +128,8 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
   live desktop session. The `ListSessions` interface fix in v0.0.2 still needs
   confirmation on the Zorin OS VM.
 - **The PAM module inside a real PAM stack.** It compiles cleanly but has never
-  been loaded by `pam_unix`/`common-account` in a live login.
+  been loaded by `pam_unix`/`common-account` in a live login. The `pamhook`
+  scanner proves the include chain, not that the module loaded.
 - **The full systemd unit sandbox.** Units were installed to a `DESTDIR`, not
   started under systemd.
 - **Zorin OS specifics.** PAM layout is assumed Ubuntu-like
@@ -126,14 +139,14 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 ## Next steps: Zorin OS VM (VMware)
 
 1. Snapshot the VM before any PAM change.
-2. Install from the `v0.0.5` tarball: `sudo ./install.sh --enable-pam` wires the
-   PAM include for you; `sudo ./install.sh` leaves it manual. Generate a real
-   bcrypt hash.
+2. Install from the `v0.0.6` tarball: `sudo ./install.sh --enable-pam` wires the
+   PAM include for you (including autologin services); `sudo ./install.sh`
+   leaves it manual. Generate a real bcrypt hash.
 3. Create a dedicated child account **without sudo**; keep the admin account
    unmanaged.
 4. Keep a root TTY open (Ctrl+Alt+F3) or a second SSH session.
-5. Confirm `@include parental-control` is at the end of `/etc/pam.d/common-account`
-   (the installer backs it up first), then verify:
+5. Run `sudo pcd -check-pam`; it must say `login checks: ACTIVE` and
+   `autologin: none detected`. Then verify:
    - allowed login inside the schedule;
    - denial outside the schedule;
    - denial at a zero budget;

@@ -128,3 +128,24 @@ func TestScanMissingDir(t *testing.T) {
 		t.Fatal("expected an error for a missing directory")
 	}
 }
+
+func TestScanIgnoresInstallerBackups(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"parental-control": fragment,
+		"common-account":   "account required pam_unix.so\n",
+		"gdm-autologin.parental-control.bak.20261111172232": "account required pam_unix.so\n\n@include parental-control\n",
+		"common-account.dpkg-old":                           "@include parental-control\n",
+		"common-account.orig":                               "@include parental-control\n",
+		"login~":                                            "@include parental-control\n",
+	})
+	report := Scan(dir)
+	if report.Err != nil {
+		t.Fatal(report.Err)
+	}
+	if report.Active() {
+		t.Fatalf("backup files must not count as services: %v", report.Services)
+	}
+	if len(report.Autologin) != 0 {
+		t.Fatalf("unexpected autologin entries: %v", report.Autologin)
+	}
+}

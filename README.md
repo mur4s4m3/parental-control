@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.6   # dist/parental-control_0.0.6_linux_amd64.tar.gz
+make release VERSION=0.0.7   # dist/parental-control_0.0.7_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -129,6 +129,10 @@ Confirm the hook is effective with `sudo pcd -check-pam`. It lists the services
 that reach the module and warns when an `*-autologin` service does not: an
 automatic login never enters the `common-account` stack, so it cannot be refused.
 
+To see why one account is still allowed, run
+`sudo pcd -check-account <username>`: it prints the stored budgets, windows and
+usage together with the exact `ALLOW`/`DENY` the login would receive.
+
 The installed fragment uses `account required pam_parentalcontrol.so ...`, which
 is fail-closed: if `pcd` is unreachable, logins are denied. Edit
 `/etc/pam.d/parental-control` and set `fail_open=1` only if availability matters
@@ -141,8 +145,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.6_linux_amd64.tar.gz
-cd parental-control_0.0.6_linux_amd64
+tar -xzf parental-control_0.0.7_linux_amd64.tar.gz
+cd parental-control_0.0.7_linux_amd64
 
 # Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
@@ -203,6 +207,46 @@ Two common causes:
 
 `pcd` also reports this at startup: a missing hook logs
 `pam login check is not wired into any PAM service` as a warning.
+
+### "The hook is ACTIVE but the login still succeeds"
+
+The module is loaded, so `pcd` answered `ALLOW`. Ask it why:
+
+```sh
+sudo pcd -check-account kid      # the child's exact OS username
+```
+
+Typical answers:
+
+```
+account:       kid
+managed:       NO
+  This account is not in the database, so the PAM check allows it at any
+  time. Usernames are case-sensitive and must match the OS account.
+  Managed accounts: Kid
+```
+
+or
+
+```
+managed:       yes (id 1, enabled)
+daily budget:  unlimited
+allowed hours: none configured, so there is no time-of-day limit
+pam decision:  ALLOW (within allowed schedule)
+```
+
+The second one means the schedule you saved is not the one being evaluated: no
+windows at all means "no time-of-day limit" (only a day with both a start and an
+end restricts anything), a day left empty means no login on that day, and
+windows use **local** time — check `timedatectl`.
+
+If `pam decision: DENY` is printed but the login still starts, the PAM check was
+not part of that login: unlocking an existing session and "switch user" inside a
+running desktop do not run the account phase, and a display manager you have not
+wired (`gdm-autologin` before v0.0.6, or a non-standard greeter) uses its own
+PAM service. Confirm with the journal: a denied login leaves
+`pam login denied user=kid reason=...`; no such line means the module never saw
+the login.
 
 ## Using it
 

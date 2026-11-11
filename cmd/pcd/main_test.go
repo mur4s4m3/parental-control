@@ -2,11 +2,45 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+func TestCheckAccountCommandReportsUnmanagedAccount(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	configText := fmt.Sprintf(`[daemon]
+pam_socket = %q
+admin_socket = %q
+database = %q
+web_user = "parental-control-web"
+
+[admin]
+username = "admin"
+password_hash = %q
+`, filepath.Join(dir, "pam.sock"), filepath.Join(dir, "admin.sock"),
+		filepath.Join(dir, "state.db"), "$2a$10$abcdefghijklmnopqrstuv")
+
+	if err := os.WriteFile(configPath, []byte(configText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := checkAccountCommand(configPath, "kid", &out); err != nil {
+		t.Fatalf("checkAccountCommand: %v", err)
+	}
+	text := out.String()
+	for _, want := range []string{"PAM wiring:", "account:       kid", "managed:       NO"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("output missing %q:\n%s", want, text)
+		}
+	}
+}
 
 func TestHashPasswordCommandPipe(t *testing.T) {
 	var out, errOut bytes.Buffer

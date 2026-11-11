@@ -70,7 +70,7 @@ func Scan(dir string) Report {
 
 	files := make(map[string]parsedFile, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || ignoreFile(entry.Name()) {
 			continue
 		}
 		parsed, err := parseFile(filepath.Join(dir, entry.Name()))
@@ -105,6 +105,26 @@ func parseFile(path string) (parsedFile, error) {
 		return parsedFile{}, err
 	}
 	return parse(string(raw)), nil
+}
+
+// ignoreFile skips backups and editor leftovers. The installer keeps
+// <service>.parental-control.bak.<timestamp> next to every file it changes;
+// those copies are not PAM services and would otherwise show up in the report.
+func ignoreFile(name string) bool {
+	if strings.Contains(name, ".parental-control.bak") {
+		return true
+	}
+	for _, suffix := range []string{
+		"~", ".bak", ".orig", ".old", ".save", ".swp",
+		".dpkg-old", ".dpkg-dist", ".dpkg-new",
+		".rpmnew", ".rpmsave", ".rpmorig",
+		".ucf-old", ".ucf-dist", ".ucf-new",
+	} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parse(content string) parsedFile {

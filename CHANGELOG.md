@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.7 — 2026-11-11
+
+### Added
+
+- `pcd -check-account USERNAME` prints the stored rules for that account (managed
+  or not, budgets, configured windows, usage today and this week) and the exact
+  `ALLOW`/`DENY` decision PAM would get right now, together with the PAM wiring
+  summary. It answers "the hook is active but the login still works".
+- `internal/service.ExplainAccount` backs the new flag and is unit-tested for the
+  unmanaged, denied and unrestricted cases.
+
+### Fixed
+
+- The PAM scan no longer lists installer backups and package-manager leftovers
+  (`*.parental-control.bak.<timestamp>`, `*.dpkg-old`, `*.orig`, `*~`, ...) as
+  services, which made the `-check-pam` report noisy and confusing.
+
 ## 0.0.6 — 2026-11-11
 
 ### Added

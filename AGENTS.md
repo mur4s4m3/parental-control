@@ -72,9 +72,10 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
   include to `common-account` does **not** cover `gdm-autologin`, `lightdm-autologin`,
   `sddm-autologin`, ... they have their own account stack. `internal/pamhook` resolves
   `@include` chains to prove which services reach the module; `pcd` runs it at startup and
-  `pcd -check-pam` prints it. When a managed session comes from an autologin service,
-  `pcd` warns once per account. Do not remove that warning: it is the only signal that a
-  password-less login skipped the check.
+  `pcd -check-pam` prints it. `pcd -check-account USER` shows the stored rules and the exact
+  decision, which is how "the hook is active but the login works" is diagnosed. When a
+  managed session comes from an autologin service, `pcd` warns once per account. Do not
+  remove that warning: it is the only signal that a password-less login skipped the check.
 - When `grace_seconds > 0`, `pcd` warns the affected user before enforcing: `zenity`
   dialog when the account has a graphical session, else a desktop notification over
   the user's session bus. This lives in `internal/notify` (`*_linux.go` + `*_other.go`)

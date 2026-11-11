@@ -37,10 +37,12 @@ func main() {
 		configPath   string
 		hashPassword bool
 		checkPAM     bool
+		checkAccount string
 	)
 	flag.StringVar(&configPath, "config", "/etc/parental-control/config.toml", "path to daemon config")
 	flag.BoolVar(&hashPassword, "hash-password", false, "read a password from stdin and print its bcrypt hash")
 	flag.BoolVar(&checkPAM, "check-pam", false, "print whether PAM logins actually reach the parental-control module, then exit")
+	flag.StringVar(&checkAccount, "check-account", "", "print the stored rules and the PAM decision for USERNAME, then exit")
 	flag.Parse()
 
 	if hashPassword {
@@ -52,6 +54,13 @@ func main() {
 	}
 	if checkPAM {
 		fmt.Print(pamStatusText())
+		return
+	}
+	if checkAccount != "" {
+		if err := checkAccountCommand(configPath, checkAccount, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "check-account:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if err := run(configPath); err != nil {
@@ -90,6 +99,50 @@ func pamStatusText() string {
 		b.WriteString("autologin:                   none detected\n")
 	}
 	return b.String()
+}
+
+// pamWiringLine summarises the PAM wiring in one line.
+func pamWiringLine() string {
+	report := pamhook.Scan(pamhook.DefaultDir)
+	if report.Err != nil {
+		return fmt.Sprintf("PAM wiring:  unknown (%v)", report.Err)
+	}
+	if !report.Active() {
+		return "PAM wiring:  NOT ACTIVE - logins are never refused; run install.sh --enable-pam"
+	}
+	line := "PAM wiring:  ACTIVE"
+	if len(report.Autologin) > 0 {
+		line += fmt.Sprintf(" (but %s bypass it)", strings.Join(report.Autologin, ", "))
+	}
+	return line
+}
+
+// checkAccountCommand prints what pcd would answer for username. It answers the
+// two remaining questions when a login is still allowed although the hook is
+// installed: is the account managed, and does the schedule deny right now?
+func checkAccountCommand(configPath, username string, out io.Writer) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.Daemon.Database)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	lm, err := logind.New(false)
+	if err != nil {
+		return err
+	}
+	svc := service.New(cfg, st, lm, version)
+	explain, err := svc.ExplainAccount(context.Background(), username)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, pamWiringLine())
+	fmt.Fprintln(out)
+	_, err = io.WriteString(out, explain.Text())
+	return err
 }
 
 // logPAMStatus records at startup whether logins are actually checked. Without

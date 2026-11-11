@@ -38,7 +38,7 @@ func newPlatformManager() (Manager, error) {
 
 func (m *dbusManager) ListSessions(ctx context.Context) ([]Session, error) {
 	var infos []sessionInfo
-	if err := m.call(ctx, "ListSessions").Store(&infos); err != nil {
+	if err := m.call(ctx, ifaceName+".ListSessions").Store(&infos); err != nil {
 		return nil, fmt.Errorf("logind: ListSessions: %w", err)
 	}
 	out := make([]Session, 0, len(infos))

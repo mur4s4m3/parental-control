@@ -11,8 +11,8 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.1` is published as a GitHub Release (private repository) with a
-self-installing Linux amd64 archive. See **Releases** below.
+`v0.0.2` is the current GitHub Release (private repository); `v0.0.1` was the
+first. Both ship a self-installing Linux amd64 archive. See **Releases** below.
 
 Implemented:
 
@@ -69,26 +69,24 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.1` (2026-11-08) is published as a GitHub Release. The repository is
-private, so the page requires the owner's credentials.
+`v0.0.2` (2026-11-11) is the current release; `v0.0.1` (2026-11-08) was the
+first. The repository is private, so the release pages require the owner's
+credentials.
 
-- `parental-control_0.0.1_linux_amd64.tar.gz` — static `pcd`/`pcweb`, PAM module,
-  units, PAM fragment, example configs, docs, `install.sh`, archive `Makefile`.
-- `SHA256SUMS` — SHA-256
-  `710c382ee6d0020124b39b47547a6aab4fc2fd02d386a1a07ef590cd7e7087db`.
+`v0.0.2` fixes the logind `ListSessions` interface bug (sessions were never
+listed, so usage was not recorded and `logind sweep failed` was logged every
+tick) and makes `pcd -hash-password` work interactively. Notes:
+`docs/releases/v0.0.2.md`.
 
-Release notes are kept in `docs/releases/v0.0.1.md` so they survive the
-gitignored `dist/` directory.
-
-The binary asset was refreshed after the tag to include `install.sh`; the tag
-`v0.0.1` itself points at `230c3b3`. Future releases should tag the commit that
-contains the packaging changes.
+Each archive contains static `pcd`/`pcweb`, the PAM module, units, PAM fragment,
+example configs, docs, `install.sh` and an archive `Makefile`, plus a
+`SHA256SUMS` file. Release notes are kept in `docs/releases/` so they survive
+the gitignored `dist/` directory.
 
 To publish a new release:
 
 ```sh
 make release VERSION=x.y.z
-cp dist/release-notes-vx.y.z.md docs/releases/vx.y.z.md   # or write the notes first
 git tag -a vx.y.z -m "vx.y.z"
 git push origin vx.y.z
 gh release create vx.y.z dist/parental-control_x.y.z_linux_amd64.tar.gz \
@@ -100,10 +98,10 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 
 ## Not verified yet
 
-- **Real logind enforcement.** WSL has no logind, so `logind.enabled = false`
-  in every local run. Session accounting and terminate/lock enforcement have
-  only been exercised through the `logind.Manager` interface, not against a
-  live systemd.
+- **Real logind enforcement.** Session accounting and terminate/lock enforcement
+  have only been exercised through the `logind.Manager` interface, not against a
+  live desktop session. The `ListSessions` interface fix in v0.0.2 still needs
+  confirmation on the Zorin OS VM.
 - **The PAM module inside a real PAM stack.** It compiles cleanly but has never
   been loaded by `pam_unix`/`common-account` in a live login.
 - **The full systemd unit sandbox.** Units were installed to a `DESTDIR`, not

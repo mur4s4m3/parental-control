@@ -1,14 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.0.2 — 2026-11-11
 
 ### Fixed
 
+- logind session listing sends the `org.freedesktop.login1.Manager` interface
+  with the `ListSessions` D-Bus call. Without it, the system bus rejected the
+  call: the admin UI showed
+  `logind: ListSessions: unknown object '/org/freedesktop/login1'`, the daemon
+  logged `logind sweep failed` every tick, and no usage was recorded or enforced.
 - `pcd -hash-password` no longer appears to hang when run from a terminal. It now
   prompts twice with echo disabled and prints the bcrypt hash, instead of waiting
   for stdin to be closed. Piped input (`printf '%s\n' 'pw' | pcd -hash-password`)
   is unchanged and remains the scripted form. Passwords longer than bcrypt's
   72-byte limit and oversized stdin are rejected with a clear error.
+- The installer's next-steps text now shows the same piped `-hash-password`
+  invocation as the example config, instead of a bare command.
 
 ## 0.0.1 — 2026-11-08
 

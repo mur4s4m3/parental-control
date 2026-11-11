@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.1   # dist/parental-control_0.0.1_linux_amd64.tar.gz
+make release VERSION=0.0.2   # dist/parental-control_0.0.2_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -131,8 +131,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.1_linux_amd64.tar.gz
-cd parental-control_0.0.1_linux_amd64
+tar -xzf parental-control_0.0.2_linux_amd64.tar.gz
+cd parental-control_0.0.2_linux_amd64
 sudo ./install.sh
 ```
 

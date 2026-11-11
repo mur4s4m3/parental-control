@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.5 — 2026-11-11
+
+### Added
+
+- `install.sh --enable-pam` (opt-in) wires `@include parental-control` into
+  `/etc/pam.d/common-account`, after saving a timestamped backup. Logins outside
+  the allowed hours, outside the budget, or on a disabled account are denied at
+  the PAM account phase instead of being allowed and terminated afterwards. The
+  default install still only drops the fragment and never edits PAM.
+- When `grace_seconds > 0`, `pcd` shows a `zenity` warning (or a critical desktop
+  notification when zenity is unavailable) explaining that the session will be
+  closed/locked, why, and how much time is left.
+
 ## 0.0.4 — 2026-11-11
 
 ### Added

@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.4   # dist/parental-control_0.0.4_linux_amd64.tar.gz
+make release VERSION=0.0.5   # dist/parental-control_0.0.5_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -112,6 +112,9 @@ Then wire the PAM hook:
 ```sh
 # 7. Keep a root TTY open (Ctrl+Alt+F3) while doing this.
 #    Debian, Ubuntu and Zorin ship /etc/pam.d/common-account.
+#    The release installer can do this for you (opt-in, makes a backup):
+#      sudo ./install.sh --enable-pam
+#    Or add the include manually:
 ls -l /etc/pam.d/common-account
 sudoedit /etc/pam.d/common-account
 # add this line at the end:
@@ -134,16 +137,23 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.4_linux_amd64.tar.gz
-cd parental-control_0.0.4_linux_amd64
+tar -xzf parental-control_0.0.5_linux_amd64.tar.gz
+cd parental-control_0.0.5_linux_amd64
+
+# Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
+
+# Or install and wire the PAM login check in one step (keep a root TTY open):
+sudo ./install.sh --enable-pam
 ```
 
 The installer creates the `parental-control-web` user if missing, installs the
 binaries under `/usr/local/bin`, auto-detects the PAM module directory, and
 installs the units, PAM fragment, example configs and docs. It keeps existing
-files in `/etc/parental-control` and never edits `/etc/pam.d/common-account`.
-Then continue with steps 3-7 above (password hash, services, PAM include).
+files in `/etc/parental-control`. By default it does **not** edit
+`/etc/pam.d/common-account`; `--enable-pam` appends `@include parental-control`
+once, after saving a timestamped backup next to the file. Then continue with
+steps 3-7 above (password hash, services, PAM include).
 
 `sudo make install` is equivalent. Use `./install.sh --help` for `--prefix`,
 `--destdir`, `--pam-dir`, `--systemd-dir` and `--no-user`. Passing
@@ -168,6 +178,12 @@ Budget accounting starts when `pcd` sees a logind session. Time while the screen
 counts, because the session remains active. Sessions are terminated (or locked, with `on_expiry = "lock"`)
 after `grace_seconds` once the budget is exhausted or the window closes.
 
+When `grace_seconds` is greater than zero, `pcd` shows a warning in the affected
+desktop session before enforcing: a `zenity` dialog if the user is logged in
+graphically, otherwise a critical desktop notification. It says whether the
+session will be closed or locked, the reason, and how long is left. This is
+best-effort; SSH-only sessions simply have no desktop to notify.
+
 ## Logs
 
 `pcd` writes to the journal and logs every decision that affects a login or a
@@ -179,6 +195,7 @@ session. Use `journalctl -u parental-control -f` while testing.
 | `session started` / `session ended` | a managed account's logind session appears or disappears |
 | `session budget nearly used` | less than 5 minutes of budget remain (once per crossing) |
 | `session over limit; grace period started` | the budget or allowed window ended; `grace_s` counts down before enforcement |
+| `expiry notice shown` | the grace-period dialog/notification was delivered to the user's desktop |
 | `session action applied` | `terminate` or `lock` succeeded for one session |
 | `session action failed` | logind rejected the action (the error is logged) |
 | `enforced session limit` | all sessions of an account were handled |
@@ -210,6 +227,7 @@ internal/config           TOML config
 internal/store            SQLite schema and queries
 internal/policy           pure schedule/budget engine (unit tested)
 internal/logind           logind D-Bus (Linux) behind an interface
+internal/notify           grace-period dialog/notification to the desktop (Linux) behind an interface
 internal/ipc              PAM text protocol and admin JSON protocol
 internal/service          orchestration and enforcement
 internal/webui            embedded templates/CSS

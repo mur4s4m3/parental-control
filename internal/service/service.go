@@ -17,6 +17,7 @@ import (
 	"github.com/mur4s4m3/parental-control/internal/config"
 	"github.com/mur4s4m3/parental-control/internal/ipc"
 	"github.com/mur4s4m3/parental-control/internal/logind"
+	"github.com/mur4s4m3/parental-control/internal/notify"
 	"github.com/mur4s4m3/parental-control/internal/policy"
 	"github.com/mur4s4m3/parental-control/internal/store"
 )
@@ -36,6 +37,7 @@ type Service struct {
 	sessionsSeen    bool
 	lastStatusLog   time.Time
 	lowBudgetWarned map[int64]bool
+	notifier        notify.Notifier
 }
 
 // Log cadence and thresholds for the journal.
@@ -58,6 +60,7 @@ func New(cfg *config.Config, st *store.Store, lm logind.Manager, version string)
 		expiring:        map[int64]time.Time{},
 		knownSessions:   map[string]logind.Session{},
 		lowBudgetWarned: map[int64]bool{},
+		notifier:        notify.New(),
 	}
 }
 
@@ -197,6 +200,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 				"reason", d.Reason,
 				"grace_s", int(s.cfg.Grace()/time.Second))
 			_ = s.store.Audit(ctx, &accountID, "limit_reached", d.Reason)
+			if s.cfg.Grace() > 0 {
+				go s.warnExpiry(ctx, acct, accountSessions, d.Reason)
+			}
 			continue
 		}
 		if now.Sub(firstDenied) < s.cfg.Grace() {
@@ -314,6 +320,79 @@ func (s *Service) logStatus(ctx context.Context, now time.Time, states []account
 		}
 		slog.Info("active user", attrs...)
 	}
+}
+
+// warnExpiry shows a desktop dialog explaining the upcoming enforcement. It
+// runs in the background so a slow or missing desktop session cannot block the
+// sweep. Only called when the grace period is longer than zero.
+func (s *Service) warnExpiry(ctx context.Context, acct store.Account, sessions []logind.Session, reason string) {
+	grace := s.cfg.Grace()
+	if grace <= 0 {
+		return
+	}
+	var uid uint32
+	for _, sess := range sessions {
+		if sess.UID != 0 {
+			uid = sess.UID
+			break
+		}
+	}
+	if uid == 0 {
+		return
+	}
+	action := "closed"
+	if s.cfg.Daemon.OnExpiry == "lock" {
+		action = "locked"
+	}
+	message := fmt.Sprintf("This session will be %s in %s because %s.\n\nSave your work now.",
+		action, humanDuration(grace), expiryReasonText(reason))
+	if err := s.notifier.Notify(context.WithoutCancel(ctx), uid, acct.Username,
+		"Parental control", message, grace); err != nil {
+		slog.Debug("expiry notice not delivered", "user", acct.Username, "err", err)
+		return
+	}
+	slog.Info("expiry notice shown", "user", acct.Username,
+		"action", action, "grace_s", int(grace/time.Second))
+}
+
+func expiryReasonText(reason string) string {
+	switch reason {
+	case "outside allowed hours":
+		return "the allowed hours have ended"
+	case "time budget exhausted":
+		return "the time budget is used up"
+	case "account is disabled":
+		return "the account is disabled"
+	default:
+		return reason
+	}
+}
+
+func humanDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Minute {
+		seconds := int(d / time.Second)
+		if seconds == 1 {
+			return "1 second"
+		}
+		return fmt.Sprintf("%d seconds", seconds)
+	}
+	minutes := int(d / time.Minute)
+	seconds := int((d % time.Minute) / time.Second)
+	var b strings.Builder
+	if minutes == 1 {
+		b.WriteString("1 minute")
+	} else {
+		fmt.Fprintf(&b, "%d minutes", minutes)
+	}
+	if seconds > 0 {
+		if seconds == 1 {
+			b.WriteString(" 1 second")
+		} else {
+			fmt.Fprintf(&b, " %d seconds", seconds)
+		}
+	}
+	return b.String()
 }
 
 func (s *Service) enforce(ctx context.Context, acct store.Account, sessions []logind.Session, reason string) error {

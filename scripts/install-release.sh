@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install Parental Control from a release archive.
 #
-# The archive is already built. This script only copies files into place; it
-# does not compile anything and does not edit /etc/pam.d/common-account.
+# The archive is already built. This script only copies files into place. It
+# does not edit /etc/pam.d/common-account unless --enable-pam is passed.
 set -eu
 
 PREFIX=/usr/local
@@ -10,6 +10,7 @@ DESTDIR=
 PAM_DIR=
 SYSTEMD_DIR=/etc/systemd/system
 CREATE_USER=1
+ENABLE_PAM=0
 
 WEB_USER=parental-control-web
 WEB_GROUP=parental-control-web
@@ -26,10 +27,14 @@ Options:
   --pam-dir DIR       PAM module directory (default: auto-detect)
   --systemd-dir DIR   systemd unit directory (default: /etc/systemd/system)
   --no-user           do not create the parental-control-web system user
+  --enable-pam        enable login checks by adding '@include parental-control'
+                      to /etc/pam.d/common-account (off by default)
   -h, --help          show this help
 
-The script never edits /etc/pam.d/common-account. Existing files in
-/etc/parental-control are kept; example configs are installed only when absent.
+By default the script never edits /etc/pam.d/common-account; it only installs
+the parental-control fragment. --enable-pam is opt-in and makes a backup first.
+Existing files in /etc/parental-control are kept; example configs are installed
+only when absent.
 EOF
 }
 
@@ -57,6 +62,10 @@ while [ $# -gt 0 ]; do
             ;;
         --no-user)
             CREATE_USER=0
+            shift
+            ;;
+        --enable-pam)
+            ENABLE_PAM=1
             shift
             ;;
         -h|--help)
@@ -175,6 +184,32 @@ install -Dm0644 "$SRC_DIR/etc/pam.d/parental-control" "$PAM_RULE_DIR/parental-co
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control.service" "$UNIT_DIR/parental-control.service"
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-web.service" "$UNIT_DIR/parental-control-web.service"
 
+# --enable-pam is the only way this script touches /etc/pam.d/common-account.
+# It appends the include once, keeps a backup, and stays off unless requested.
+PAM_ENABLED=0
+if [ "$ENABLE_PAM" -eq 1 ]; then
+    COMMON_ACCOUNT="$PAM_RULE_DIR/common-account"
+    if [ ! -f "$COMMON_ACCOUNT" ]; then
+        echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
+    elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
+        echo "PAM login checks already enabled in $COMMON_ACCOUNT"
+        PAM_ENABLED=1
+    else
+        BACKUP="$COMMON_ACCOUNT.parental-control.bak.$(date +%Y%m%d%H%M%S)"
+        cp -a "$COMMON_ACCOUNT" "$BACKUP"
+        {
+            echo ""
+            echo "# Added by parental-control install.sh --enable-pam"
+            echo "@include parental-control"
+        } >> "$COMMON_ACCOUNT"
+        PAM_ENABLED=1
+        echo "enabled PAM login checks in $COMMON_ACCOUNT"
+        echo "  backup: $BACKUP"
+        echo "  WARNING: keep a root TTY open. If logins break, remove the"
+        echo "           '@include parental-control' line from $COMMON_ACCOUNT."
+    fi
+fi
+
 install -d -m0755 "$CONF_DIR"
 if [ -e "$CONF_DIR/config.toml" ]; then
     echo "keeping existing $CONF_DIR/config.toml"
@@ -219,7 +254,11 @@ install -d -m0755 "$RUNTIME_DIR"
 echo "Installed Parental Control $VERSION"
 echo "  binaries:   $PREFIX/bin/pcd, $PREFIX/bin/pcweb"
 echo "  PAM module: $PAM_DIR/pam_parentalcontrol.so"
-echo "  PAM rule:   /etc/pam.d/parental-control (inactive)"
+if [ "$PAM_ENABLED" -eq 1 ]; then
+    echo "  PAM rule:   /etc/pam.d/parental-control (active)"
+else
+    echo "  PAM rule:   /etc/pam.d/parental-control (inactive)"
+fi
 echo "  units:      $SYSTEMD_DIR/parental-control*.service"
 echo "  config:     /etc/parental-control/{config,web}.toml"
 echo "  docs:       /usr/share/doc/parental-control"
@@ -231,6 +270,14 @@ if [ -f "$CONF_DIR/config.toml" ] && grep -q 'REPLACE_WITH_A_REAL_BCRYPT_HASH' "
 fi
 
 if [ "$ROOT_INSTALL" -eq 1 ]; then
+    if [ "$PAM_ENABLED" -eq 1 ]; then
+        PAM_ADVICE="  5. PAM login checks are enabled. Keep a root TTY open.
+     Recovery: remove '@include parental-control' from /etc/pam.d/common-account."
+    else
+        PAM_ADVICE="  5. Only then wire the PAM hook (or rerun with --enable-pam):
+       echo '@include parental-control' | sudo tee -a /etc/pam.d/common-account
+     Keep a root TTY open; see /usr/share/doc/parental-control/README.md."
+    fi
     cat <<EOF
 
 Next steps:
@@ -242,9 +289,7 @@ Next steps:
   3. Start the services (units were already reloaded):
        systemctl enable --now parental-control parental-control-web
   4. Open http://127.0.0.1:8090 and add the child account.
-  5. Only then add '@include parental-control' to /etc/pam.d/common-account.
-     Keep a root TTY open; see /usr/share/doc/parental-control/README.md for
-     the recovery procedure.
+$PAM_ADVICE
 EOF
 else
     echo

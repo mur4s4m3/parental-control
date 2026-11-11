@@ -11,7 +11,7 @@
 | Component | Privilege | Reaches |
 |---|---|---|
 | `pam_parentalcontrol.so` | loaded into root PAM processes | root-only Unix socket |
-| `pcd` | root | SQLite, system D-Bus/logind, both sockets |
+| `pcd` | root | SQLite, system D-Bus/logind, user session bus (grace warnings), both sockets |
 | `pcweb` | `parental-control-web` (no sudo) | admin Unix socket only |
 | admin browser | network client | `pcweb` HTTP(S) |
 
@@ -22,6 +22,14 @@ database credentials and has no special capabilities.
 
 `/etc/parental-control/config.toml` is `0640 root:root`; `web.toml` is
 `0640 root:parental-control-web` so the unprivileged web process can read it.
+
+The installer only drops `/etc/pam.d/parental-control` by default.
+`install.sh --enable-pam` additionally appends `@include parental-control` to
+`/etc/pam.d/common-account` after saving a timestamped backup; it is opt-in
+because a broken PAM line can lock out every login. The daemon also sends
+best-effort warning dialogs to the affected user's desktop during the grace
+period; it runs `zenity` as that user or sends a session-bus notification and
+never treats the dialog as part of enforcement.
 
 ## What is enforceable
 

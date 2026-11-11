@@ -68,6 +68,10 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 - PAM gates login only. `pcd` reconciles logind sessions and after `grace_seconds`
   terminates (`on_expiry = "terminate"`) or locks (`"lock"`) all sessions of the account.
+- When `grace_seconds > 0`, `pcd` warns the affected user before enforcing: `zenity`
+  dialog when the account has a graphical session, else a desktop notification over
+  the user's session bus. This lives in `internal/notify` (`*_linux.go` + `*_other.go`)
+  and is best-effort; it must never block the sweep.
 - A single tick adds at most one normal tick of usage, capping suspend/clock-jump gaps.
 - Count all logind sessions of a managed account, including locked/idle sessions.
   Aggregate accounting means two simultaneous sessions do not double the budget.
@@ -78,10 +82,13 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 ## PAM and deployment hazards
 
-- A bad PAM line can lock out every login. Never edit `/etc/pam.d` from code or tests;
-  only install the fragment. Test in the Zorin VM snapshot with a root TTY (Ctrl+Alt+F3)
-  open, and know recovery: remove `@include parental-control` from
-  `/etc/pam.d/common-account`.
+- A bad PAM line can lock out every login. The **default** install only drops the fragment;
+  do not edit `/etc/pam.d` from code or tests. The release installer may append
+  `@include parental-control` to `/etc/pam.d/common-account` only when the operator
+  explicitly passes `--enable-pam`; it keeps a timestamped backup and refuses to add
+  the include twice. Test in the Zorin VM snapshot with a root TTY (Ctrl+Alt+F3) open,
+  and know recovery: remove `@include parental-control` from
+  `/etc/pam.d/common-account` (or restore the backup).
 - `account required` is fail-closed. Keep `fail_open=0` unless the user explicitly wants
   availability over enforcement.
 - Admin UI defaults to `127.0.0.1:8090`. Plain HTTP on a LAN exposes the password; use the

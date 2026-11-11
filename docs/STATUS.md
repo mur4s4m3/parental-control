@@ -11,9 +11,10 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.4` is the current GitHub Release (private repository). It adds journal
-logging for session management, expiry warnings and a 5-minute logged-in
-heartbeat. `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
+`v0.0.5` is the current GitHub Release (private repository). It adds an opt-in
+`install.sh --enable-pam` that wires the PAM include (with a backup), and a
+desktop warning before the grace period expires. `v0.0.4` added journal
+logging, `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
 logind session listing and `v0.0.1` was the first. All ship a self-installing
 Linux amd64 archive. See **Releases** below.
 
@@ -33,6 +34,10 @@ Implemented:
 - Journal logging for PAM decisions, session start/end, near-expiry warnings,
   terminate/lock actions and a 5-minute logged-in heartbeat (see the Logs
   section in `README.md`).
+- `internal/notify` — grace-period `zenity` dialog or desktop notification to
+  the affected user; platform stubs keep Windows builds working.
+- `install.sh --enable-pam` — opt-in PAM wiring with a timestamped backup;
+  installs the fragment only by default.
 - `scripts/install-release.sh` — installer for release tarballs (`install.sh` in the
   archive); creates the web user, installs files, preserves existing configs and
   never edits `/etc/pam.d/common-account`.
@@ -75,12 +80,13 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.4` (2026-11-11) is the current release. It adds journal logging: PAM
-allow/deny decisions, session start/end, near-expiry warnings, terminate/lock
-actions and a 5-minute logged-in heartbeat. Notes:
-`docs/releases/v0.0.4.md`.
+`v0.0.5` (2026-11-11) is the current release. It adds the opt-in
+`install.sh --enable-pam` PAM wiring (timestamped backup, idempotent) and the
+grace-period desktop warning. Notes: `docs/releases/v0.0.5.md`.
 
-`v0.0.3` fixed the installer: `web.toml` is group-owned by
+`v0.0.4` added journal logging: PAM allow/deny decisions, session start/end,
+near-expiry warnings, terminate/lock actions and a 5-minute logged-in
+heartbeat. `v0.0.3` fixed the installer: `web.toml` is group-owned by
 `parental-control-web` so `pcweb` can read it, the group is created and passed to
 `useradd`, and `systemctl daemon-reload` runs automatically. `v0.0.2` fixed
 logind session listing and `v0.0.1` (2026-11-08) was the first.
@@ -120,18 +126,22 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 ## Next steps: Zorin OS VM (VMware)
 
 1. Snapshot the VM before any PAM change.
-2. Install from the `v0.0.4` tarball (`sudo ./install.sh`) or a checkout
-   (`sudo make install`); generate a real bcrypt hash.
+2. Install from the `v0.0.5` tarball: `sudo ./install.sh --enable-pam` wires the
+   PAM include for you; `sudo ./install.sh` leaves it manual. Generate a real
+   bcrypt hash.
 3. Create a dedicated child account **without sudo**; keep the admin account
    unmanaged.
 4. Keep a root TTY open (Ctrl+Alt+F3) or a second SSH session.
-5. Add `@include parental-control` to `/etc/pam.d/common-account`, then verify:
+5. Confirm `@include parental-control` is at the end of `/etc/pam.d/common-account`
+   (the installer backs it up first), then verify:
    - allowed login inside the schedule;
    - denial outside the schedule;
    - denial at a zero budget;
+   - a `zenity` warning appears during `grace_seconds`;
    - `pcd` terminates/locks an active session after the budget expires;
    - `journalctl -u parental-control -f` shows the expected decisions.
-6. Test recovery: remove the include line, confirm login works again.
+6. Test recovery: remove the include line (or restore the backup), confirm login
+   works again.
 7. Check `timedatectl` — windows and daily usage keys use local time.
 
 ## Environment notes

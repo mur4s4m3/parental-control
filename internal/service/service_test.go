@@ -32,7 +32,9 @@ func newTestService(t *testing.T) (*Service, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, st, lm, "test"), st
+	svc := New(cfg, st, lm, "test")
+	svc.notifier = discardNotifier{}
+	return svc, st
 }
 
 func TestCheckPAMUnmanagedAccountAllowed(t *testing.T) {

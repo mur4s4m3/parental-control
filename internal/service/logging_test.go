@@ -99,6 +99,54 @@ func captureLogs(t *testing.T) *captureHandler {
 	return h
 }
 
+// discardNotifier keeps tests from opening desktop dialogs. Tests that assert
+// on notifications replace it with a fakeNotifier.
+type discardNotifier struct{}
+
+func (discardNotifier) Notify(context.Context, uint32, string, string, string, time.Duration) error {
+	return nil
+}
+
+type notifyCall struct {
+	uid     uint32
+	title   string
+	message string
+	timeout time.Duration
+}
+
+type fakeNotifier struct {
+	calls chan notifyCall
+}
+
+func newFakeNotifier() *fakeNotifier {
+	return &fakeNotifier{calls: make(chan notifyCall, 8)}
+}
+
+func (f *fakeNotifier) Notify(_ context.Context, uid uint32, _ string, title, message string, timeout time.Duration) error {
+	f.calls <- notifyCall{uid: uid, title: title, message: message, timeout: timeout}
+	return nil
+}
+
+func (f *fakeNotifier) next(t *testing.T) notifyCall {
+	t.Helper()
+	select {
+	case call := <-f.calls:
+		return call
+	case <-time.After(2 * time.Second):
+		t.Fatal("no notification was sent")
+		return notifyCall{}
+	}
+}
+
+func (f *fakeNotifier) assertEmpty(t *testing.T) {
+	t.Helper()
+	select {
+	case call := <-f.calls:
+		t.Fatalf("unexpected notification: %+v", call)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 // newLoggingService builds a service around lm with captured journal output.
 func newLoggingService(t *testing.T, lm logind.Manager, tune func(*config.Config)) (*Service, *store.Store, *captureHandler) {
 	t.Helper()
@@ -118,7 +166,9 @@ func newLoggingService(t *testing.T, lm logind.Manager, tune func(*config.Config
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	logs := captureLogs(t)
-	return New(cfg, st, lm, "test"), st, logs
+	svc := New(cfg, st, lm, "test")
+	svc.notifier = discardNotifier{}
+	return svc, st, logs
 }
 
 func TestSweepLogsSessionStartAndEnd(t *testing.T) {
@@ -363,6 +413,137 @@ func TestAdminTerminateLogs(t *testing.T) {
 	line := logs.find("session terminated by admin")
 	if !strings.Contains(line, "user=kid") || !strings.Contains(line, "session=c1") {
 		t.Fatalf("unexpected admin termination log: %s", line)
+	}
+}
+
+func TestCheckPAMDeniedOutsideWindow(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	minute := now.Hour()*60 + now.Minute()
+	start, end := minute+2, minute+4
+	if end > 1440 {
+		start, end = minute-4, minute-2
+	}
+	svc, st, logs := newLoggingService(t, &fakeLogind{}, nil)
+	acct, err := st.UpsertAccount(ctx, "kid", true, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceWindows(ctx, acct.ID, []store.Window{{
+		AccountID:   acct.ID,
+		Weekday:     int(now.Weekday()),
+		StartMinute: start,
+		EndMinute:   end,
+		Enabled:     true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := svc.CheckPAM(ctx, "kid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Allowed {
+		t.Fatalf("login outside the allowed window must be denied, got %+v", d)
+	}
+	line := logs.find("pam login denied")
+	if !strings.Contains(line, "user=kid") || !strings.Contains(line, "reason=outside allowed hours") {
+		t.Fatalf("unexpected off-window denial log: %s", line)
+	}
+}
+
+func TestGracePeriodWarnsUser(t *testing.T) {
+	ctx := context.Background()
+	lm := &fakeLogind{sessions: []logind.Session{{ID: "c1", Username: "kid", UID: 1001, Service: "sddm"}}}
+	svc, st, _ := newLoggingService(t, lm, func(cfg *config.Config) {
+		cfg.Daemon.GraceSeconds = 60
+		cfg.Daemon.OnExpiry = "terminate"
+	})
+	notifier := newFakeNotifier()
+	svc.notifier = notifier
+	if _, err := st.UpsertAccount(ctx, "kid", true, intp(0), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call := notifier.next(t)
+	if call.uid != 1001 {
+		t.Fatalf("notification sent to uid %d, want 1001", call.uid)
+	}
+	if call.timeout != 60*time.Second {
+		t.Fatalf("notification timeout = %s, want 60s", call.timeout)
+	}
+	message := strings.ToLower(call.message)
+	for _, want := range []string{"will be closed", "1 minute", "time budget is used up", "save your work"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("message %q missing %q", call.message, want)
+		}
+	}
+
+	// Still inside the grace period: no second dialog.
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notifier.assertEmpty(t)
+}
+
+func TestGracePeriodWarnsBeforeLock(t *testing.T) {
+	ctx := context.Background()
+	lm := &fakeLogind{sessions: []logind.Session{{ID: "c1", Username: "kid", UID: 1001, Service: "sddm"}}}
+	svc, st, _ := newLoggingService(t, lm, func(cfg *config.Config) {
+		cfg.Daemon.GraceSeconds = 30
+		cfg.Daemon.OnExpiry = "lock"
+	})
+	notifier := newFakeNotifier()
+	svc.notifier = notifier
+	if _, err := st.UpsertAccount(ctx, "kid", true, intp(0), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call := notifier.next(t)
+	if !strings.Contains(call.message, "will be locked") || !strings.Contains(call.message, "30 seconds") {
+		t.Fatalf("unexpected lock warning: %q", call.message)
+	}
+}
+
+func TestGraceZeroDoesNotWarn(t *testing.T) {
+	ctx := context.Background()
+	lm := &fakeLogind{sessions: []logind.Session{{ID: "c1", Username: "kid", UID: 1001, Service: "sddm"}}}
+	svc, st, _ := newLoggingService(t, lm, func(cfg *config.Config) {
+		cfg.Daemon.GraceSeconds = 0
+	})
+	notifier := newFakeNotifier()
+	svc.notifier = notifier
+	if _, err := st.UpsertAccount(ctx, "kid", true, intp(0), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notifier.assertEmpty(t)
+}
+
+func TestHumanDuration(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want string
+	}{
+		{30 * time.Second, "30 seconds"},
+		{time.Second, "1 second"},
+		{time.Minute, "1 minute"},
+		{2 * time.Minute, "2 minutes"},
+		{90 * time.Second, "1 minute 30 seconds"},
+		{61 * time.Second, "1 minute 1 second"},
+	}
+	for _, tc := range cases {
+		if got := humanDuration(tc.in); got != tc.want {
+			t.Fatalf("humanDuration(%s) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

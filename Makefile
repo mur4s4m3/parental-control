@@ -71,6 +71,14 @@ config-examples:
 	install -d -m0755 $(DESTDIR)/etc/parental-control
 	test -e $(DESTDIR)/etc/parental-control/config.toml || install -m0640 config/config.toml.example $(DESTDIR)/etc/parental-control/config.toml
 	test -e $(DESTDIR)/etc/parental-control/web.toml || install -m0640 config/web.toml.example $(DESTDIR)/etc/parental-control/web.toml
+	@if getent group parental-control-web >/dev/null 2>&1; then \
+		if [ "$$(id -u)" -eq 0 ]; then \
+			chgrp parental-control-web $(DESTDIR)/etc/parental-control/web.toml; \
+		fi; \
+		chmod 0640 $(DESTDIR)/etc/parental-control/web.toml; \
+	else \
+		echo "warning: group parental-control-web missing; pcweb cannot read web.toml" >&2; \
+	fi
 
 # Build a self-contained release archive:
 #   make release VERSION=0.0.2

@@ -11,6 +11,9 @@ PAM_DIR=
 SYSTEMD_DIR=/etc/systemd/system
 CREATE_USER=1
 
+WEB_USER=parental-control-web
+WEB_GROUP=parental-control-web
+
 usage() {
     cat <<'EOF'
 Usage: sudo ./install.sh [options]
@@ -135,14 +138,34 @@ STATE_DIR="$DESTDIR/var/lib/parental-control"
 RUNTIME_DIR="$DESTDIR/run/parental-control"
 
 if [ "$ROOT_INSTALL" -eq 1 ] && [ "$CREATE_USER" -eq 1 ]; then
-    if ! id -u parental-control-web >/dev/null 2>&1; then
-        if command -v useradd >/dev/null 2>&1; then
-            useradd --system --no-create-home --shell /usr/sbin/nologin parental-control-web
-            echo "created system user parental-control-web"
+    if ! getent group "$WEB_GROUP" >/dev/null 2>&1; then
+        if command -v groupadd >/dev/null 2>&1; then
+            groupadd --system "$WEB_GROUP" && echo "created system group $WEB_GROUP"
         else
-            echo "warning: useradd not found; create parental-control-web manually" >&2
+            echo "warning: groupadd not found; create the $WEB_GROUP group manually" >&2
         fi
     fi
+    if ! id -u "$WEB_USER" >/dev/null 2>&1; then
+        if command -v useradd >/dev/null 2>&1; then
+            if getent group "$WEB_GROUP" >/dev/null 2>&1; then
+                useradd --system --gid "$WEB_GROUP" --no-create-home \
+                    --shell /usr/sbin/nologin "$WEB_USER"
+            else
+                useradd --system --no-create-home \
+                    --shell /usr/sbin/nologin "$WEB_USER"
+            fi
+            echo "created system user $WEB_USER"
+        else
+            echo "warning: useradd not found; create $WEB_USER manually" >&2
+        fi
+    fi
+fi
+
+# The web UI runs as WEB_USER, so its config must be group-readable. The
+# daemon config stays root-only.
+WEB_GROUP_NAME=
+if getent group "$WEB_GROUP" >/dev/null 2>&1; then
+    WEB_GROUP_NAME=$WEB_GROUP
 fi
 
 install -Dm0755 "$SRC_DIR/bin/pcd" "$BIN_DIR/pcd"
@@ -160,8 +183,23 @@ else
 fi
 if [ -e "$CONF_DIR/web.toml" ]; then
     echo "keeping existing $CONF_DIR/web.toml"
+    if [ -n "$WEB_GROUP_NAME" ] && [ "$(id -u)" -eq 0 ]; then
+        chgrp "$WEB_GROUP_NAME" "$CONF_DIR/web.toml" 2>/dev/null || true
+    fi
+    chmod 0640 "$CONF_DIR/web.toml" 2>/dev/null || true
+elif [ -n "$WEB_GROUP_NAME" ] && [ "$(id -u)" -eq 0 ]; then
+    install -m0640 -g "$WEB_GROUP_NAME" \
+        "$SRC_DIR/etc/parental-control/web.toml.example" "$CONF_DIR/web.toml"
 else
     install -m0640 "$SRC_DIR/etc/parental-control/web.toml.example" "$CONF_DIR/web.toml"
+fi
+
+if [ "$ROOT_INSTALL" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl daemon-reload; then
+        echo "systemd units reloaded"
+    else
+        echo "warning: systemctl daemon-reload failed; run it manually" >&2
+    fi
 fi
 
 install -Dm0644 "$SRC_DIR/share/doc/parental-control/README.md" "$DOC_DIR/README.md"
@@ -201,8 +239,7 @@ Next steps:
      Put the printed hash in /etc/parental-control/config.toml as:
        password_hash = "<hash>"
   2. Review /etc/parental-control/web.toml (default: 127.0.0.1:8090).
-  3. Start the services:
-       systemctl daemon-reload
+  3. Start the services (units were already reloaded):
        systemctl enable --now parental-control parental-control-web
   4. Open http://127.0.0.1:8090 and add the child account.
   5. Only then add '@include parental-control' to /etc/pam.d/common-account.

@@ -20,6 +20,9 @@ root:root and rejects any peer with uid != 0. The admin socket is mode `0600`,
 owned by the web user, and accepts only uid 0 or that user. `pcweb` stores no
 database credentials and has no special capabilities.
 
+`/etc/parental-control/config.toml` is `0640 root:root`; `web.toml` is
+`0640 root:parental-control-web` so the unprivileged web process can read it.
+
 ## What is enforceable
 
 This is a control for a **non-administrator** account. It cannot stop someone who

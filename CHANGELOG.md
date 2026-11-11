@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.3 — 2026-11-11
+
+### Fixed
+
+- The installer gives `/etc/parental-control/web.toml` to the
+  `parental-control-web` group (`0640 root:parental-control-web`) and repairs the
+  ownership on upgrades. With `0640 root:root`, the unprivileged `pcweb` service
+  could not read its config and failed to start.
+- The installer creates the `parental-control-web` group if it is missing and
+  passes it to `useradd`, so the systemd unit's `Group=` exists.
+- The installer runs `systemctl daemon-reload` after installing the units, so a
+  freshly installed or upgraded unit takes effect without a manual step.
+
 ## 0.0.2 — 2026-11-11
 
 ### Fixed

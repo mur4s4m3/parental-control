@@ -74,8 +74,40 @@ func TestScanFragmentOnlyIsNotActive(t *testing.T) {
 	if report.Active() {
 		t.Fatalf("fragment alone must not count as active: %v", report.Services)
 	}
+	if !report.CommonAccountStale {
+		t.Fatal("common-account without the hook must be reported as stale")
+	}
 	if len(report.Autologin) != 1 || report.Autologin[0] != "gdm-autologin" {
 		t.Fatalf("autologin = %v, want [gdm-autologin]", report.Autologin)
+	}
+}
+
+func TestScanCommonAccountHookedIsNotStale(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"parental-control": fragment,
+		"common-account":   "account required pam_unix.so\n@include parental-control\n",
+	})
+	report := Scan(dir)
+	if report.CommonAccountStale {
+		t.Fatal("hooked common-account must not be reported as stale")
+	}
+}
+
+func TestScanOnlyAutologinWiredMarksCommonAccountStale(t *testing.T) {
+	// This is the state that made an off-hours login possible: only the
+	// autologin service still had the include.
+	dir := writeFiles(t, map[string]string{
+		"parental-control": fragment,
+		"common-account":   "account required pam_unix.so\n",
+		"gdm-autologin":    "auth required pam_permit.so\n@include parental-control\n",
+		"gdm-password":     "@include common-account\n",
+	})
+	report := Scan(dir)
+	if len(report.Services) != 1 || report.Services[0] != "gdm-autologin" {
+		t.Fatalf("services = %v, want [gdm-autologin]", report.Services)
+	}
+	if !report.CommonAccountStale {
+		t.Fatal("common-account must be reported as stale")
 	}
 }
 

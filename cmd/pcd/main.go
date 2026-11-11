@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -89,6 +90,13 @@ func pamStatusText() string {
 		b.WriteString("  Fix: sudo ./install.sh --enable-pam   (or add\n")
 		b.WriteString("       '@include parental-control' to /etc/pam.d/common-account)\n")
 	}
+	if report.CommonAccountStale {
+		b.WriteString("warning:                     /etc/pam.d/common-account exists but does not\n")
+		b.WriteString("  include the parental-control hook. Almost every login includes that file,\n")
+		b.WriteString("  so password logins through the display manager are not checked. This is\n")
+		b.WriteString("  what happens when pam-auth-update (or a package upgrade) regenerates it.\n")
+		b.WriteString("  Fix: sudo ./install.sh --enable-pam\n")
+	}
 	if len(report.Autologin) > 0 {
 		fmt.Fprintf(&b, "autologin:                   %s (no login check)\n",
 			strings.Join(report.Autologin, ", "))
@@ -165,6 +173,11 @@ func logPAMStatus() {
 		slog.Warn("autologin PAM services bypass the login check; managed accounts using them can log in at any time",
 			"services", strings.Join(report.Autologin, ","),
 			"fix", "disable automatic login or rerun install.sh --enable-pam")
+	}
+	if report.CommonAccountStale {
+		slog.Warn("common-account does not include the parental-control hook; password logins through the display manager are not refused",
+			"file", filepath.Join(report.Dir, "common-account"),
+			"fix", "sudo install.sh --enable-pam")
 	}
 }
 

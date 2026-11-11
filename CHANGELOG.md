@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.8 — 2026-11-11
+
+### Added
+
+- A `pam-auth-update` profile (`/usr/share/pam-configs/parental-control`),
+  installed and enabled by `install.sh --enable-pam`. On Debian, Ubuntu and
+  Zorin, `pam-auth-update` owns `/etc/pam.d/common-account` and regenerates it,
+  silently dropping a manually appended `@include parental-control`; a package
+  upgrade can therefore re-open the login gate. The profile survives that. The
+  installer falls back to appending the include when `pam-auth-update` is not
+  available, and prints which mechanism it used.
+- `pamhook.Report.CommonAccountStale`: `pcd -check-pam` and the startup log now
+  warn when `/etc/pam.d/common-account` exists without the hook, which is the
+  state where almost every login silently skips the check.
+- Shipped in the release archive as `share/pam-configs/parental-control`.
+
+### Fixed
+
+- Recovery instructions in the installer output cover both mechanisms.
+- Reading the session's PAM `Service` from logind used `Session.Get`, which is
+  not a D-Bus method; it must go through `org.freedesktop.DBus.Properties.Get`.
+  The autologin warning and the `service=` field were therefore always empty.
+
 ## 0.0.7 — 2026-11-11
 
 ### Added

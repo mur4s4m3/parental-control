@@ -57,12 +57,15 @@ func (m *dbusManager) ListSessions(ctx context.Context) ([]Session, error) {
 // sessionService reads the PAM service that created the session (for example
 // "gdm-password" or "gdm-autologin"). It is diagnostic only: a failure leaves
 // the field empty and never breaks the sweep.
+//
+// D-Bus properties are read through org.freedesktop.DBus.Properties.Get; the
+// session interface itself has no Get method.
 func (m *dbusManager) sessionService(ctx context.Context, path dbus.ObjectPath) string {
 	if path == "" {
 		return ""
 	}
 	var value dbus.Variant
-	if err := m.callOn(ctx, path, ifaceSession+".Get", ifaceSession, "Service").Store(&value); err != nil {
+	if err := m.callOn(ctx, path, "org.freedesktop.DBus.Properties.Get", ifaceSession, "Service").Store(&value); err != nil {
 		return ""
 	}
 	service, _ := value.Value().(string)

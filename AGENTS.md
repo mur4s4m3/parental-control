@@ -91,12 +91,16 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 ## PAM and deployment hazards
 
 - A bad PAM line can lock out every login. The **default** install only drops the fragment;
-  do not edit `/etc/pam.d` from code or tests. The release installer may append
-  `@include parental-control` to `/etc/pam.d/common-account` and to existing
-  `*-autologin` services only when the operator explicitly passes `--enable-pam`; it keeps
-  a timestamped backup of every file and refuses to add the include twice. Test in the
-  Zorin VM snapshot with a root TTY (Ctrl+Alt+F3) open, and know recovery: remove
-  `@include parental-control` from `/etc/pam.d/common-account` (or restore the backup).
+  do not edit `/etc/pam.d` from code or tests. The release installer may, only when the
+  operator explicitly passes `--enable-pam`, install and enable the
+  `/usr/share/pam-configs/parental-control` profile (preferred: `pam-auth-update` owns and
+  regenerates `common-account`, so a manual include is silently lost) or append
+  `@include parental-control` to `/etc/pam.d/common-account` when that tool is missing, and
+  append it to existing `*-autologin` services. It keeps a timestamped backup of every file
+  and refuses to add the include twice. Test in the Zorin VM snapshot with a root TTY
+  (Ctrl+Alt+F3) open, and know recovery: `pam-auth-update --disable parental-control`, or
+  remove `@include parental-control` from `/etc/pam.d/common-account` (or restore the
+  backup).
 - `account required` is fail-closed. Keep `fail_open=0` unless the user explicitly wants
   availability over enforcement.
 - Admin UI defaults to `127.0.0.1:8090`. Plain HTTP on a LAN exposes the password; use the

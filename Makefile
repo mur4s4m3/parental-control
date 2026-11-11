@@ -101,10 +101,12 @@ release: test
 		"$$stage/etc/pam.d" \
 		"$$stage/etc/systemd/system" \
 		"$$stage/etc/parental-control" \
-		"$$stage/share/doc/parental-control"; \
+		"$$stage/share/doc/parental-control" \
+		"$$stage/share/pam-configs"; \
 	install -m0755 bin/pcd bin/pcweb "$$stage/bin/"; \
 	install -m0644 pam/pam_parentalcontrol.so "$$stage/lib/security/"; \
 	install -m0644 packaging/pam.d/parental-control "$$stage/etc/pam.d/"; \
+	install -m0644 packaging/pam-configs/parental-control "$$stage/share/pam-configs/"; \
 	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-web.service "$$stage/etc/systemd/system/"; \
 	install -m0644 config/config.toml.example config/web.toml.example "$$stage/etc/parental-control/"; \
 	install -m0644 README.md CHANGELOG.md docs/SECURITY.md docs/STATUS.md "$$stage/share/doc/parental-control/"; \

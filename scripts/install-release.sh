@@ -27,9 +27,10 @@ Options:
   --pam-dir DIR       PAM module directory (default: auto-detect)
   --systemd-dir DIR   systemd unit directory (default: /etc/systemd/system)
   --no-user           do not create the parental-control-web system user
-  --enable-pam        enable login checks by adding '@include parental-control'
-                      to /etc/pam.d/common-account and any *-autologin service
-                      (off by default)
+  --enable-pam        enable login checks: installs a pam-auth-update profile
+                      (Debian/Ubuntu/Zorin) or appends '@include
+                      parental-control' to /etc/pam.d/common-account, and wires
+                      any *-autologin service (off by default)
   -h, --help          show this help
 
 By default the script never edits /etc/pam.d; it only installs the
@@ -185,31 +186,64 @@ install -Dm0644 "$SRC_DIR/etc/pam.d/parental-control" "$PAM_RULE_DIR/parental-co
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control.service" "$UNIT_DIR/parental-control.service"
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-web.service" "$UNIT_DIR/parental-control-web.service"
 
-# --enable-pam is the only way this script edits /etc/pam.d. It appends the
-# include once per file, keeps a backup, and stays off unless requested.
-# Autologin services get the same treatment: they do not include
-# common-account, so without this an automatic login bypasses the check.
+# --enable-pam is the only way this script edits PAM. Every file it changes gets
+# a timestamped backup first, and nothing happens unless the flag is passed.
+#
+# On Debian/Ubuntu/Zorin the preferred mechanism is a pam-auth-update profile:
+# pam-auth-update owns /etc/pam.d/common-account and REGENERATES it, silently
+# dropping a manually appended "@include parental-control" line. The profile
+# below survives that, so it is installed and enabled when available. Otherwise
+# the include is appended directly.
+#
+# Autologin services are handled separately: they do not include common-account,
+# so without this an automatic login bypasses the check.
 PAM_ENABLED=0
+PAM_METHOD=none
 if [ "$ENABLE_PAM" -eq 1 ]; then
     COMMON_ACCOUNT="$PAM_RULE_DIR/common-account"
-    if [ ! -f "$COMMON_ACCOUNT" ]; then
-        echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
-    elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
-        echo "PAM login checks already enabled in $COMMON_ACCOUNT"
-        PAM_ENABLED=1
-    else
+    if [ -f "$COMMON_ACCOUNT" ]; then
         BACKUP="$COMMON_ACCOUNT.parental-control.bak.$(date +%Y%m%d%H%M%S)"
         cp -a "$COMMON_ACCOUNT" "$BACKUP"
-        {
-            echo ""
-            echo "# Added by parental-control install.sh --enable-pam"
-            echo "@include parental-control"
-        } >> "$COMMON_ACCOUNT"
-        PAM_ENABLED=1
-        echo "enabled PAM login checks in $COMMON_ACCOUNT"
-        echo "  backup: $BACKUP"
-        echo "  WARNING: keep a root TTY open. If logins break, remove the"
-        echo "           '@include parental-control' line from $COMMON_ACCOUNT."
+    fi
+
+    PROFILE_SRC="$SRC_DIR/share/pam-configs/parental-control"
+    PROFILE_DEST="$DESTDIR/usr/share/pam-configs/parental-control"
+    if [ -f "$PROFILE_SRC" ]; then
+        install -Dm0644 "$PROFILE_SRC" "$PROFILE_DEST"
+    fi
+    if [ -z "$DESTDIR" ] && [ -f "$PROFILE_DEST" ] && command -v pam-auth-update >/dev/null 2>&1; then
+        if pam-auth-update --enable parental-control; then
+            PAM_ENABLED=1
+            PAM_METHOD=pam-auth-update
+            echo "enabled PAM login checks via pam-auth-update"
+            echo "  profile: /usr/share/pam-configs/parental-control"
+            echo "  this survives pam-auth-update regenerating /etc/pam.d/common-account"
+        else
+            echo "warning: pam-auth-update --enable parental-control failed; appending the include instead" >&2
+        fi
+    fi
+
+    if [ "$PAM_ENABLED" -eq 0 ]; then
+        if [ ! -f "$COMMON_ACCOUNT" ]; then
+            echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
+        elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
+            echo "PAM login checks already enabled in $COMMON_ACCOUNT"
+            PAM_ENABLED=1
+            PAM_METHOD=include
+        else
+            {
+                echo ""
+                echo "# Added by parental-control install.sh --enable-pam"
+                echo "@include parental-control"
+            } >> "$COMMON_ACCOUNT"
+            PAM_ENABLED=1
+            PAM_METHOD=include
+            echo "enabled PAM login checks in $COMMON_ACCOUNT"
+            echo "  backup: $BACKUP"
+            echo "  WARNING: pam-auth-update can regenerate this file and drop the line."
+            echo "           Keep a root TTY open. If logins break, remove the"
+            echo "           '@include parental-control' line from $COMMON_ACCOUNT."
+        fi
     fi
 
     # Display managers log in automatically through gdm-autologin,
@@ -279,7 +313,7 @@ echo "Installed Parental Control $VERSION"
 echo "  binaries:   $PREFIX/bin/pcd, $PREFIX/bin/pcweb"
 echo "  PAM module: $PAM_DIR/pam_parentalcontrol.so"
 if [ "$PAM_ENABLED" -eq 1 ]; then
-    echo "  PAM rule:   /etc/pam.d/parental-control (active)"
+    echo "  PAM rule:   /etc/pam.d/parental-control (active, $PAM_METHOD)"
 else
     echo "  PAM rule:   /etc/pam.d/parental-control (inactive)"
 fi
@@ -297,8 +331,9 @@ if [ "$ROOT_INSTALL" -eq 1 ]; then
     if [ "$PAM_ENABLED" -eq 1 ]; then
         PAM_ADVICE="  5. PAM login checks are enabled. Verify with: $PREFIX/bin/pcd -check-pam
      Keep a root TTY open.
-     Recovery: remove '@include parental-control' from /etc/pam.d/common-account
-     (and from any /etc/pam.d/*-autologin file this run changed)."
+     Recovery: sudo pam-auth-update --disable parental-control  (if available),
+     or remove '@include parental-control' from /etc/pam.d/common-account,
+     and from any /etc/pam.d/*-autologin file this run changed."
     else
         PAM_ADVICE="  5. Only then wire the PAM hook (or rerun with --enable-pam):
        sudo $PREFIX/bin/pcd -check-pam   # shows what is still missing

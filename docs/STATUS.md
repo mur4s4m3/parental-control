@@ -11,12 +11,14 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.7` is the current GitHub Release (private repository). It adds
-`pcd -check-account`, which prints the stored rules and the exact PAM decision
-for one account, and quiets the `-check-pam` report (backups are ignored).
-`v0.0.6` added `pcd -check-pam`, the startup PAM wiring warning, autologin
-detection and autologin service wiring in the installer. `v0.0.5` added the
-opt-in installer
+`v0.0.8` is the current GitHub Release (private repository). It installs a
+`pam-auth-update` profile with `--enable-pam`, so the login check survives
+`common-account` regeneration, and warns when that file lost the hook.
+`v0.0.7` added `pcd -check-account`, which prints the stored rules and the exact
+PAM decision for one account, and quiets the `-check-pam` report (backups are
+ignored). `v0.0.6` added `pcd -check-pam`, the startup PAM wiring warning,
+autologin detection and autologin service wiring in the installer. `v0.0.5`
+added the opt-in installer
 PAM wiring and the grace-period desktop warning, `v0.0.4` added journal
 logging, `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
 logind session listing and `v0.0.1` was the first. All ship a self-installing
@@ -90,9 +92,13 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.7` (2026-11-11) is the current release. It adds `pcd -check-account`, a
-dry run of the PAM decision with the stored rules, and stops listing installer
-backups as PAM services. Notes: `docs/releases/v0.0.7.md`.
+`v0.0.8` (2026-11-11) is the current release. It adds the `pam-auth-update`
+profile installed by `--enable-pam` (the login check then survives
+`common-account` regeneration) and the stale-`common-account` warning. Notes:
+`docs/releases/v0.0.8.md`.
+
+`v0.0.7` added `pcd -check-account`, a dry run of the PAM decision with the
+stored rules, and stops listing installer backups as PAM services.
 
 `v0.0.6` added `pcd -check-pam`, the startup PAM wiring warning, autologin
 detection and autologin service wiring in the installer.
@@ -143,9 +149,10 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 ## Next steps: Zorin OS VM (VMware)
 
 1. Snapshot the VM before any PAM change.
-2. Install from the `v0.0.7` tarball: `sudo ./install.sh --enable-pam` wires the
-   PAM include for you (including autologin services); `sudo ./install.sh`
-   leaves it manual. Generate a real bcrypt hash.
+2. Install from the `v0.0.8` tarball: `sudo ./install.sh --enable-pam` wires the
+   PAM include for you (via the pam-auth-update profile where available, plus
+   autologin services); `sudo ./install.sh` leaves it manual. Generate a real
+   bcrypt hash.
 3. Create a dedicated child account **without sudo**; keep the admin account
    unmanaged.
 4. Keep a root TTY open (Ctrl+Alt+F3) or a second SSH session.

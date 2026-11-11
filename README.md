@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.7   # dist/parental-control_0.0.7_linux_amd64.tar.gz
+make release VERSION=0.0.8   # dist/parental-control_0.0.8_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -114,7 +114,7 @@ Then wire the PAM hook:
 #    Debian, Ubuntu and Zorin ship /etc/pam.d/common-account.
 #    The release installer can do this for you (opt-in, makes a backup):
 #      sudo ./install.sh --enable-pam
-#    Or add the include manually:
+#    Or add the include manually (pam-auth-update can drop it later):
 ls -l /etc/pam.d/common-account
 sudoedit /etc/pam.d/common-account
 # add this line at the end:
@@ -145,8 +145,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.7_linux_amd64.tar.gz
-cd parental-control_0.0.7_linux_amd64
+tar -xzf parental-control_0.0.8_linux_amd64.tar.gz
+cd parental-control_0.0.8_linux_amd64
 
 # Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
@@ -158,10 +158,12 @@ sudo ./install.sh --enable-pam
 The installer creates the `parental-control-web` user if missing, installs the
 binaries under `/usr/local/bin`, auto-detects the PAM module directory, and
 installs the units, PAM fragment, example configs and docs. It keeps existing
-files in `/etc/parental-control`. By default it does **not** edit
-`/etc/pam.d/common-account`; `--enable-pam` appends `@include parental-control`
-once, after saving a timestamped backup next to the file. Then continue with
-steps 3-7 above (password hash, services, PAM include).
+files in `/etc/parental-control`. By default it does **not** change PAM.
+`--enable-pam` installs a `pam-auth-update` profile when that tool exists
+(Debian, Ubuntu, Zorin), so the login check survives `common-account`
+regeneration; otherwise it appends `@include parental-control` once. Every file
+it changes gets a timestamped backup first. Then continue with steps 3-7 above
+(password hash, services).
 
 `sudo make install` is equivalent. Use `./install.sh --help` for `--prefix`,
 `--destdir`, `--pam-dir`, `--systemd-dir` and `--no-user`. Passing
@@ -171,9 +173,12 @@ and tests.
 ### Recovery if logins break
 
 1. Keep or open a root TTY (Ctrl+Alt+F3) or boot a recovery shell.
-2. Remove the `@include parental-control` line from `/etc/pam.d/common-account`
-   (and from any `/etc/pam.d/*-autologin` file the installer changed; each one
-   has a `.parental-control.bak.<timestamp>` next to it).
+2. Disable the hook:
+   - `sudo pam-auth-update --disable parental-control` if that profile is
+     installed, otherwise remove the `@include parental-control` line from
+     `/etc/pam.d/common-account`;
+   - remove it from any `/etc/pam.d/*-autologin` file the installer changed
+     (each file has a `.parental-control.bak.<timestamp>` next to it).
 3. Run `sudo pam-auth-update` if needed; log in again.
 4. Fix the daemon: `journalctl -u parental-control -e`, `systemctl status parental-control`, and check socket permissions.
 
@@ -195,8 +200,15 @@ autologin:                   gdm-autologin (no login check)
 
 Two common causes:
 
-1. **The include was never added.** Add `@include parental-control` to
-   `/etc/pam.d/common-account`, or rerun the installer with `--enable-pam`.
+1. **The include was never added, or it was lost.** Add `@include parental-control`
+   to `/etc/pam.d/common-account`, or rerun the installer with `--enable-pam`.
+   On Debian, Ubuntu and Zorin, `pam-auth-update` **owns** `common-account` and
+   regenerates it from `/usr/share/pam-configs`, which silently drops a manually
+   appended line (a package upgrade can trigger it). That is why the installer
+   now installs a `pam-auth-update` profile instead: `sudo ./install.sh
+   --enable-pam` survives regeneration. `pcd -check-pam` reports this state as
+   `warning: /etc/pam.d/common-account exists but does not include the
+   parental-control hook`, and the startup log warns too.
 2. **Automatic login is on.** `gdm-autologin`, `lightdm-autologin` and
    `sddm-autologin` do not include `common-account`, so they skip the check
    entirely. Either disable automatic login in the display-manager settings, or

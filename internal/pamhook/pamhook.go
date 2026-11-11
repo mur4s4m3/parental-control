@@ -42,6 +42,12 @@ type Report struct {
 	// Autologin lists autologin service files that exist but do not reach the
 	// module. Logins through these services are not denied.
 	Autologin []string
+	// CommonAccountStale is set when /etc/pam.d/common-account exists but does
+	// not reach the module. Debian, Ubuntu and Zorin include that file from
+	// almost every login service, so a stale copy means a manual
+	// "@include parental-control" line was lost, typically because
+	// pam-auth-update regenerated the file.
+	CommonAccountStale bool
 	// Err is set when Dir could not be read. A missing directory is not an
 	// error on platforms without PAM.
 	Err error
@@ -90,6 +96,10 @@ func Scan(dir string) Report {
 		}
 	}
 	sort.Strings(report.Services)
+
+	if _, ok := files["common-account"]; ok && !reaches(files, "common-account", memo, nil) {
+		report.CommonAccountStale = true
+	}
 
 	for _, name := range autologinServices {
 		if _, ok := files[name]; ok && !reaches(files, name, memo, nil) {

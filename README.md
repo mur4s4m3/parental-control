@@ -67,9 +67,10 @@ make pam
 sudo make install
 
 # 3. Generate an admin password hash and put it in the daemon config.
-read -rsp 'Admin password: ' PW; echo
-printf '%s\n' "$PW" | bin/pcd -hash-password
-unset PW
+#    Prompts twice and does not echo the input.
+bin/pcd -hash-password
+# Non-interactive alternative for scripts:
+#   printf '%s\n' "$PW" | bin/pcd -hash-password
 sudoedit /etc/parental-control/config.toml
 # replace the example value with:
 #   password_hash = "<hash printed above>"

@@ -196,8 +196,8 @@ if [ "$ROOT_INSTALL" -eq 1 ]; then
     cat <<EOF
 
 Next steps:
-  1. Set the admin password:
-       $PREFIX/bin/pcd -hash-password
+  1. Set the admin password, exactly as shown in the example config:
+       printf '%s\\n' 'your-password' | $PREFIX/bin/pcd -hash-password
      Put the printed hash in /etc/parental-control/config.toml as:
        password_hash = "<hash>"
   2. Review /etc/parental-control/web.toml (default: 127.0.0.1:8090).

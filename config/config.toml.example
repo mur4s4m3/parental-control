@@ -1,5 +1,6 @@
 # Root daemon configuration. Install as /etc/parental-control/config.toml (0640 root:root).
-# Generate password_hash with: printf '%s\n' 'your-password' | pcd -hash-password
+# Generate password_hash interactively with: pcd -hash-password
+# or non-interactively: printf '%s\n' 'your-password' | pcd -hash-password
 
 [daemon]
 pam_socket = "/run/parental-control/pam.sock"
@@ -19,7 +20,8 @@ on_expiry = "terminate"
 [admin]
 username = "admin"
 # Required: generate a hash and paste it here; the example value is rejected at startup.
-#   printf '%s\n' 'your-password' | pcd -hash-password
+#   pcd -hash-password                     (prompts twice, no echo)
+#   printf '%s\n' 'your-password' | pcd -hash-password   (non-interactive)
 password_hash = "$2a$12$REPLACE_WITH_A_REAL_BCRYPT_HASH"
 session_ttl_minutes = 60
 

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/term"
 
 	"github.com/mur4s4m3/parental-control/internal/config"
 	"github.com/mur4s4m3/parental-control/internal/ipc"
@@ -24,6 +26,10 @@ import (
 )
 
 var version = "dev"
+
+// bcrypt only looks at the first 72 bytes of a password and errors on longer
+// input; reject it explicitly instead of returning a cryptic message.
+const maxPasswordBytes = 72
 
 func main() {
 	var (
@@ -35,7 +41,7 @@ func main() {
 	flag.Parse()
 
 	if hashPassword {
-		if err := printHash(os.Stdin); err != nil {
+		if err := hashPasswordCommand(os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "hash-password:", err)
 			os.Exit(1)
 		}
@@ -47,21 +53,70 @@ func main() {
 	}
 }
 
-func printHash(r io.Reader) error {
+// hashPasswordCommand reads the password from a pipe or prompts on a terminal.
+// Without the terminal branch, an interactive `pcd -hash-password` blocks until
+// stdin is closed and appears to do nothing.
+func hashPasswordCommand(in io.Reader, out, errOut io.Writer) error {
+	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		password, err := promptPassword(f, errOut)
+		if err != nil {
+			return err
+		}
+		return writeHash(password, out)
+	}
+	return hashFromReader(in, out)
+}
+
+func promptPassword(f *os.File, errOut io.Writer) (string, error) {
+	prompt := func(label string) ([]byte, error) {
+		fmt.Fprint(errOut, label)
+		raw, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(errOut)
+		return raw, err
+	}
+
+	first, err := prompt("Password: ")
+	if err != nil {
+		return "", fmt.Errorf("read password (or pipe it: printf '%%s\\n' 'secret' | pcd -hash-password): %w", err)
+	}
+	second, err := prompt("Repeat password: ")
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Equal(first, second) {
+		return "", errors.New("passwords do not match")
+	}
+	return string(first), nil
+}
+
+func hashFromReader(r io.Reader, w io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(r, 4096))
 	if err != nil {
 		return err
 	}
+	if len(raw) >= 4096 {
+		return errors.New("password input is too long")
+	}
 	password := strings.TrimRight(string(raw), "\r\n")
 	if password == "" {
+		return errors.New("empty password (pipe it: printf '%s\\n' 'secret' | pcd -hash-password)")
+	}
+	return writeHash(password, w)
+}
+
+func writeHash(password string, w io.Writer) error {
+	if password == "" {
 		return errors.New("empty password")
+	}
+	if len(password) > maxPasswordBytes {
+		return fmt.Errorf("password is %d bytes; bcrypt accepts at most %d", len(password), maxPasswordBytes)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(hash))
-	return nil
+	_, err = fmt.Fprintln(w, string(hash))
+	return err
 }
 
 func run(configPath string) error {

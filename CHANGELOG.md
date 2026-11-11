@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `pcd -hash-password` no longer appears to hang when run from a terminal. It now
+  prompts twice with echo disabled and prints the bcrypt hash, instead of waiting
+  for stdin to be closed. Piped input (`printf '%s\n' 'pw' | pcd -hash-password`)
+  is unchanged and remains the scripted form. Passwords longer than bcrypt's
+  72-byte limit and oversized stdin are rejected with a clear error.
+
 ## 0.0.1 — 2026-11-08
 
 First release.

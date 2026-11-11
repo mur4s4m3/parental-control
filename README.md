@@ -175,7 +175,7 @@ session. Use `journalctl -u parental-control -f` while testing.
 
 | Message | When |
 |---|---|
-| `pam login allowed` / `pam login denied` | every PAM account check (the refusal includes `reason`) |
+| `pam login allowed` / `pam login denied` | every PAM account check for a managed account (the refusal includes `reason`) |
 | `session started` / `session ended` | a managed account's logind session appears or disappears |
 | `session budget nearly used` | less than 5 minutes of budget remain (once per crossing) |
 | `session over limit; grace period started` | the budget or allowed window ended; `grace_s` counts down before enforcement |

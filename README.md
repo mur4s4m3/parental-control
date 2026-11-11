@@ -170,6 +170,73 @@ it changes gets a timestamped backup first. Then continue with steps 3-7 above
 `--destdir DIR` stages the install without root, which is useful for packaging
 and tests.
 
+## Troubleshooting a login that is not refused
+
+`pcd` answers two questions; run these first, they are read-only.
+
+```sh
+sudo pcd -check-pam                 # can a login be refused at all?
+sudo pcd -check-account <username>  # what would PAM be told right now?
+```
+
+### Step 1: `-check-pam`
+
+```
+login checks:                ACTIVE (reached from common-account, gdm-password, login, ...)
+autologin:                   none detected
+```
+
+`NOT ACTIVE`, or only `*-autologin` in the list, means no password login is
+checked. Two causes:
+
+1. **The include was never added, or it was lost.** On Debian, Ubuntu and Zorin,
+   `pam-auth-update` **owns** `/etc/pam.d/common-account` and regenerates it from
+   `/usr/share/pam-configs`; that silently drops a manually appended
+   `@include parental-control`, and a package upgrade can trigger it.
+   `sudo ./install.sh --enable-pam` installs a `pam-auth-update` profile that
+   survives regeneration (falling back to the include if the tool is missing).
+   The report then shows
+   `warning: /etc/pam.d/common-account exists but does not include the
+   parental-control hook`, and startup logs the same warning.
+2. **Automatic login is on.** `gdm-autologin`, `lightdm-autologin` and
+   `sddm-autologin` have their own account stack and do not include
+   `common-account`. Disable automatic login, or rerun `--enable-pam`, which also
+   wires those services. `pcd` logs `managed account was logged in automatically`
+   when it sees such a session.
+
+### Step 2: `-check-account`
+
+```
+managed:       NO
+  This account is not in the database, so the PAM check allows it at any time.
+  Managed accounts: Kid
+```
+
+Unmanaged accounts are allowed by design, so a case or spelling mismatch means
+"no restriction at all".
+
+```
+managed:       yes (id 1, enabled)
+allowed hours: none configured, so there is no time-of-day limit
+pam decision:  ALLOW (within allowed schedule)
+```
+
+No windows means no time-of-day limit; only a day with both a start and an end
+restricts, a day left empty means no login that day, and windows use **local**
+time (`timedatectl`).
+
+### Step 3: the journal
+
+With the hook active and `pam decision: DENY`, the login must be refused and
+leave `pam login denied user=<name> reason=...`. **No such line means the module
+never saw the login**: unlocking a session or "switch user" inside a running
+desktop does not run the account phase, and an unwired greeter uses its own PAM
+service. `session started` without a preceding `pam login ...` line is the same
+signal.
+
+If neither login nor session is refused, the module answered `ALLOW`; go back to
+step 2.
+
 ### Recovery if logins break
 
 1. Keep or open a root TTY (Ctrl+Alt+F3) or boot a recovery shell.
@@ -181,84 +248,6 @@ and tests.
      (each file has a `.parental-control.bak.<timestamp>` next to it).
 3. Run `sudo pam-auth-update` if needed; log in again.
 4. Fix the daemon: `journalctl -u parental-control -e`, `systemctl status parental-control`, and check socket permissions.
-
-### "The login is not refused; the session just closes after a few seconds"
-
-That is the expected behavior when the PAM account check is not in the login
-path. The daemon still denies the *session* (`pcd` terminates it after
-`grace_seconds`, which is immediate when `grace_seconds = 0`), but the login
-itself was allowed before PAM ever consulted it.
-
-`sudo pcd -check-pam` prints exactly what is missing:
-
-```
-PAM configuration directory: /etc/pam.d
-login checks:                NOT ACTIVE
-  No PAM service includes the parental-control module, ...
-autologin:                   gdm-autologin (no login check)
-```
-
-Two common causes:
-
-1. **The include was never added, or it was lost.** Add `@include parental-control`
-   to `/etc/pam.d/common-account`, or rerun the installer with `--enable-pam`.
-   On Debian, Ubuntu and Zorin, `pam-auth-update` **owns** `common-account` and
-   regenerates it from `/usr/share/pam-configs`, which silently drops a manually
-   appended line (a package upgrade can trigger it). That is why the installer
-   now installs a `pam-auth-update` profile instead: `sudo ./install.sh
-   --enable-pam` survives regeneration. `pcd -check-pam` reports this state as
-   `warning: /etc/pam.d/common-account exists but does not include the
-   parental-control hook`, and the startup log warns too.
-2. **Automatic login is on.** `gdm-autologin`, `lightdm-autologin` and
-   `sddm-autologin` do not include `common-account`, so they skip the check
-   entirely. Either disable automatic login in the display-manager settings, or
-   run `sudo ./install.sh --enable-pam`, which also appends the include to the
-   autologin services it finds. `pcd` logs
-   `managed account was logged in automatically; ...` when it sees such a
-   session.
-
-`pcd` also reports this at startup: a missing hook logs
-`pam login check is not wired into any PAM service` as a warning.
-
-### "The hook is ACTIVE but the login still succeeds"
-
-The module is loaded, so `pcd` answered `ALLOW`. Ask it why:
-
-```sh
-sudo pcd -check-account kid      # the child's exact OS username
-```
-
-Typical answers:
-
-```
-account:       kid
-managed:       NO
-  This account is not in the database, so the PAM check allows it at any
-  time. Usernames are case-sensitive and must match the OS account.
-  Managed accounts: Kid
-```
-
-or
-
-```
-managed:       yes (id 1, enabled)
-daily budget:  unlimited
-allowed hours: none configured, so there is no time-of-day limit
-pam decision:  ALLOW (within allowed schedule)
-```
-
-The second one means the schedule you saved is not the one being evaluated: no
-windows at all means "no time-of-day limit" (only a day with both a start and an
-end restricts anything), a day left empty means no login on that day, and
-windows use **local** time — check `timedatectl`.
-
-If `pam decision: DENY` is printed but the login still starts, the PAM check was
-not part of that login: unlocking an existing session and "switch user" inside a
-running desktop do not run the account phase, and a display manager you have not
-wired (`gdm-autologin` before v0.0.6, or a non-standard greeter) uses its own
-PAM service. Confirm with the journal: a denied login leaves
-`pam login denied user=kid reason=...`; no such line means the module never saw
-the login.
 
 ## Using it
 

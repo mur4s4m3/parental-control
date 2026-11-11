@@ -131,43 +131,36 @@ gh release create vx.y.z dist/parental-control_x.y.z_linux_amd64.tar.gz \
 Keep credentials out of the repository; use `gh auth login` or a short-lived
 `GH_TOKEN`.
 
+## Verified on the Zorin OS VM
+
+- logind session listing and accounting, and `terminate` enforcement: an
+  off-hours session was closed at the first tick with `grace_seconds = 0`
+  (`session started` → `session over limit` → `session action applied` →
+  `session ended`).
+- `pcd -check-pam` and `pcd -check-account` against a live `/etc/pam.d`.
+- **Login denial through the PAM module.** Once the hook was in the effective
+  account stack (via the `pam-auth-update` profile), an off-hours login was
+  refused before a session started. Getting there also proved that
+  `pam-auth-update` regenerating `common-account` silently drops a manually
+  appended `@include parental-control` — hence the profile in v0.0.8.
+
 ## Not verified yet
 
-- **Real logind enforcement.** Session accounting and terminate/lock enforcement
-  have only been exercised through the `logind.Manager` interface, not against a
-  live desktop session. The `ListSessions` interface fix in v0.0.2 still needs
-  confirmation on the Zorin OS VM.
-- **The PAM module inside a real PAM stack.** It compiles cleanly but has never
-  been loaded by `pam_unix`/`common-account` in a live login. The `pamhook`
-  scanner proves the include chain, not that the module loaded.
-- **The full systemd unit sandbox.** Units were installed to a `DESTDIR`, not
-  started under systemd.
-- **Zorin OS specifics.** PAM layout is assumed Ubuntu-like
-  (`/etc/pam.d/common-account`, `/usr/lib/x86_64-linux-gnu/security`); this has
-  not been confirmed on the VM.
+- `on_expiry = "lock"` against a live session.
+- The grace-period `zenity` dialog / session-bus notification on a real desktop.
+- The full systemd unit sandbox (units have been installed to a `DESTDIR`, not
+  started under systemd) and a zero-budget login denial.
+- The recovery procedure on the VM (only unit-tested).
 
-## Next steps: Zorin OS VM (VMware)
+## Remaining VM checks
 
-1. Snapshot the VM before any PAM change.
-2. Install from the `v0.0.8` tarball: `sudo ./install.sh --enable-pam` wires the
-   PAM include for you (via the pam-auth-update profile where available, plus
-   autologin services); `sudo ./install.sh` leaves it manual. Generate a real
-   bcrypt hash.
-3. Create a dedicated child account **without sudo**; keep the admin account
-   unmanaged.
-4. Keep a root TTY open (Ctrl+Alt+F3) or a second SSH session.
-5. Run `sudo pcd -check-pam`; it must say `login checks: ACTIVE` and
-   `autologin: none detected`. Then `sudo pcd -check-account <child>` must say
-   `managed: yes` and `pam decision: DENY` during off hours. Then verify:
-   - allowed login inside the schedule;
-   - denial outside the schedule;
-   - denial at a zero budget;
-   - a `zenity` warning appears during `grace_seconds`;
-   - `pcd` terminates/locks an active session after the budget expires;
-   - `journalctl -u parental-control -f` shows the expected decisions.
-6. Test recovery: remove the include line (or restore the backup), confirm login
-   works again.
-7. Check `timedatectl` — windows and daily usage keys use local time.
+1. Snapshot the VM before changing PAM.
+2. Set a zero daily budget for the child, confirm the login is refused, restore.
+3. Set `on_expiry = "lock"` and `grace_seconds = 30`: confirm the dialog appears
+   and the session locks instead of closing.
+4. Test recovery: `sudo pam-auth-update --disable parental-control`, confirm the
+   login works again, then re-enable.
+5. Check `timedatectl` — windows and daily usage keys use local time.
 
 ## Environment notes
 

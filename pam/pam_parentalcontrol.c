@@ -27,6 +27,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_SOCKET "/run/parental-control/pam.sock"
@@ -125,7 +126,7 @@ static int write_full(int fd, const char *buf, size_t len)
     return 0;
 }
 
-static int connect_backend(const char *path, int timeout_ms)
+static int connect_once(const char *path, int timeout_ms)
 {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -156,6 +157,44 @@ static int connect_backend(const char *path, int timeout_ms)
         return -1;
     }
     return fd;
+}
+
+static long elapsed_ms(const struct timeval *start)
+{
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    return (now.tv_sec - start->tv_sec) * 1000L + (now.tv_usec - start->tv_usec) / 1000L;
+}
+
+/*
+ * Connect to the daemon. While the socket is missing or refused, keep trying
+ * until the timeout budget is spent: at boot the daemon may be starting at the
+ * same moment as the login service. This does not weaken fail-closed semantics
+ * - if the daemon really is down, the check still fails after the budget.
+ */
+static int connect_backend(const char *path, int timeout_ms)
+{
+    struct timeval started;
+    gettimeofday(&started, NULL);
+
+    for (;;) {
+        int fd = connect_once(path, timeout_ms);
+        if (fd >= 0) {
+            return fd;
+        }
+        int saved = errno;
+        if (saved != ENOENT && saved != ECONNREFUSED) {
+            return -1;
+        }
+        if (elapsed_ms(&started) >= timeout_ms) {
+            errno = saved;
+            return -1;
+        }
+        struct timespec pause = {0, 50 * 1000 * 1000}; /* 50 ms */
+        while (nanosleep(&pause, &pause) != 0 && errno == EINTR) {
+        }
+        errno = saved;
+    }
 }
 
 static int query_backend(int fd, const char *user, char *reply, size_t cap)
@@ -235,7 +274,18 @@ PAM_EXTERN int pam_sm_acct_mgmt(pam_handle_t *pamh, int flags, int argc, const c
 
     int fd = connect_backend(opts.socket_path, opts.timeout_ms);
     if (fd < 0) {
-        pam_syslog(pamh, LOG_ERR, "parental-control: connect %s: %s", opts.socket_path, strerror(errno));
+        int saved = errno;
+        if (saved == ENOENT) {
+            pam_syslog(pamh, LOG_ERR,
+                       "parental-control: %s is still missing after %d ms; pcd is not running "
+                       "and this account check fails closed. Start it (systemctl start "
+                       "parental-control) or disable the hook with "
+                       "'pam-auth-update --disable parental-control' - see the README.",
+                       opts.socket_path, opts.timeout_ms);
+        } else {
+            pam_syslog(pamh, LOG_ERR, "parental-control: connect %s: %s",
+                       opts.socket_path, strerror(saved));
+        }
         if (!opts.fail_open) {
             pam_error(pamh, "Parental control: backend unavailable");
         }

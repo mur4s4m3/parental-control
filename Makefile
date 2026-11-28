@@ -13,17 +13,29 @@ RELEASE_DIR ?= dist
 
 RELEASE_STAGE = $(RELEASE_DIR)/parental-control_$(VERSION)_linux_$(ARCH)
 
-.PHONY: all build test vet fmt clean pam install install-bin install-pam install-units install-docs config-examples release
+# Rebuild when the version changes. The binary embeds VERSION, so a plain
+# `make build` after `make build VERSION=x` would otherwise keep the old one.
+# The stamp is rewritten only when its content changes, so the recipe runs
+# every time while dependents rebuild only on a real version switch.
+VERSION_STAMP = bin/.version
+
+GO_SRCS = $(shell find cmd internal -name '*.go' 2>/dev/null)
+
+.PHONY: all build test vet fmt clean pam install install-bin install-pam install-units install-docs config-examples release FORCE
 
 all: build
 
 build: bin/pcd bin/pcweb
 
-bin/pcd: $(shell find cmd internal -name '*.go' 2>/dev/null) go.mod Makefile
+$(VERSION_STAMP): FORCE
+	@mkdir -p bin
+	@printf '%s\n' "$(VERSION)" | cmp -s - $@ || printf '%s\n' "$(VERSION)" > $@
+
+bin/pcd: $(GO_SRCS) go.mod Makefile $(VERSION_STAMP)
 	@mkdir -p bin
 	CGO_ENABLED=$(CGO_ENABLED) $(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o $@ ./cmd/pcd
 
-bin/pcweb: $(shell find cmd internal -name '*.go' 2>/dev/null) go.mod Makefile
+bin/pcweb: $(GO_SRCS) go.mod Makefile $(VERSION_STAMP)
 	@mkdir -p bin
 	CGO_ENABLED=$(CGO_ENABLED) $(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o $@ ./cmd/pcweb
 

@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.0.9 — 2026-11-28
+
+### Added
+
+- `pcd -check-daemon`: asks the *running* daemon for a PAM decision over the
+  PAM socket. It is the fastest way to tell "the daemon is down" (which refuses
+  every login) from "the daemon is fine but the hook is missing" (which refuses
+  none).
+- `ipc.PAMClient`, a small Go client for the PAM socket, used by the new flag and
+  by the installer.
+- Automatic-login detection (`internal/autologin`, `pcd -check-autologin`).
+  `pcd -check-pam` and `pcd -check-account USER` now name the account a display
+  manager logs in at boot, and the daemon warns at startup when that account is
+  managed. That combination is the one that looks like a boot failure: outside
+  its hours the PAM check refuses the automatic login and no desktop starts.
+  The installer warns too and suggests disabling automatic login.
+- `install.sh --enable-pam --no-autologin-pam`: leaves `*-autologin` services
+  out of the PAM check. That is the supported configuration when automatic
+  login is required for a managed account: the login always succeeds (so it
+  cannot stop the boot) and `pcd` terminates the session outside the allowed
+  hours. The installer points out an existing include that would still gate it.
+- `pcd -version`, matching `pcweb -version`.
+
+### Fixed
+
+- **A fail-closed hook could break the whole boot.** With `account required` in
+  `common-account`, a daemon that is not answering fails the account phase of
+  every login that reaches the stack: the display manager's, `su`, `sudo`, and
+  sssd/LDAP users logging in through `pam_sss`. No desktop then starts. `pcd`
+  now creates the PAM socket before anything that can fail, so a missing web
+  user, a broken admin socket or an unreachable system bus cannot take the login
+  gate down.
+- `systemd-logind` is connected lazily on the first sweep and retried
+  (`internal/logind`), instead of `pcd` exiting when the system bus is not ready
+  at boot. A failed sweep is logged once per distinct error, not once per tick.
+- A broken admin socket/web user no longer stops the daemon; only `pcweb` is
+  affected and a warning says so.
+- `parental-control.service`: `Restart=always` with `RestartSec=1s` and
+  `StartLimitIntervalSec=0` (systemd may not give up while the PAM hook is
+  active), and `Before=systemd-user-sessions.service display-manager.service`
+  so the socket exists before the first login can race it.
+- The PAM module retries a missing/refused socket within its timeout budget
+  (50 ms steps, default 1500 ms), which covers a daemon that is still starting.
+  A missing socket is logged as such, with the recovery command.
+- `install.sh --enable-pam` now starts (and enables) `parental-control` and
+  waits for `pcd -check-daemon` before touching PAM. If the daemon does not
+  answer — typically because `password_hash` is still the placeholder — it
+  leaves PAM untouched and prints how to fix it. A hook without a backend is a
+  full lockout, so this is refused rather than warned about. Re-running the
+  installer prints a warning when the hook is active but the daemon is down.
+- `pam-auth-update --enable` is verified against `common-account`; if it did not
+  actually add the module, the include fallback runs instead of silently
+  reporting success.
+- The installer reports `parental-control.service` being ordered after
+  `network-online.target`. Because the unit starts before the display manager,
+  that makes the login screen wait for Wi-Fi, which nothing here needs.
+- `make build` now rebuilds when `VERSION` changes. Before, a binary built with
+  the default `VERSION=dev` was reused for a release archive and the shipped
+  daemon reported `dev`.
+
 ## 0.0.8 — 2026-11-11
 
 ### Added

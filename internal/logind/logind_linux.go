@@ -28,7 +28,14 @@ type sessionInfo struct {
 	Path dbus.ObjectPath
 }
 
+// newPlatformManager never fails. The system bus is dialled on the first sweep,
+// not at startup, so a daemon started before dbus/logind still brings up the
+// PAM socket (which must exist before any login is attempted).
 func newPlatformManager() (Manager, error) {
+	return newLazy(connectSystemBus), nil
+}
+
+func connectSystemBus() (Manager, error) {
 	conn, err := dbus.SystemBus()
 	if err != nil {
 		return nil, fmt.Errorf("logind: connect to system bus: %w", err)

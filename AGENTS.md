@@ -33,6 +33,11 @@ Verify the real minimum with `GOTOOLCHAIN=go1.22.12 go test ./...`.
   `dist/parental-control_x.y.z_linux_amd64/install.sh --destdir /tmp/pc-stage --no-user`.
 - End-to-end smoke test: `bash scripts/smoke.sh`. Uses temporary config/database and passwordless `sudo`
   to connect to the PAM socket as uid 0. It does **not** touch `/etc/pam.d`.
+- Live diagnostics (root): `pcd -check-daemon` (is the daemon answering?), `pcd -check-pam`
+  (is the hook in any login path?), `pcd -check-account USER` (rules + decision).
+- Boot-failure forensics from a working boot: `journalctl -b -1 -o short-monotonic --no-pager`,
+  `journalctl -b -1 -u parental-control -u sssd -u systemd-user-sessions`, and
+  `systemctl list-units --failed`.
 - Cross-compile check: `GOOS=windows CGO_ENABLED=0 go build ./...` (platform stubs exist; runtime is Linux-only).
 - There is a git repository at `origin` = `github.com:mur4s4m3/parental-control`
   (`main` branch). Run git through WSL; the Windows checkout is the same working tree.
@@ -61,6 +66,24 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
   Windows with start > end cross midnight and belong to the opening weekday.
 - `logind` is polled every `tick_seconds`; there is no D-Bus signal subscription yet.
   Keep D-Bus imports in `*_linux.go` and stubs in `*_other.go`, or Windows builds break.
+- **Startup must never depend on logind, D-Bus or the web user.** `internal/logind`
+  connects lazily on the first sweep and retries; `pcd` creates the PAM socket before
+  the admin socket, and a broken admin socket only disables `pcweb`. With `account
+  required` in `common-account`, a daemon that is absent refuses every login — the
+  whole boot included. Do not make any of these fatal again.
+- The systemd unit is ordered `Before=systemd-user-sessions.service
+  display-manager.service` and uses `Restart=always`, `RestartSec=1s`,
+  `StartLimitIntervalSec=0`. Keep all four; together they guarantee the socket exists
+  before a login can race it and that systemd never leaves the hook without a backend.
+- **Never order this unit after `network-online.target`.** It uses no network, and because
+  it starts before the display manager, that ordering makes the login screen wait for
+  Wi-Fi (`network-online → pcd → display-manager`). That misconfiguration caused a real
+  boot stall; the installer warns when it sees it.
+- **Automatic login for a managed account is contradictory.** The display manager runs the
+  account stack at boot with no human to retry, so outside the account's hours PAM refuses
+  the login and no desktop starts. `internal/autologin` detects it for `pcd -check-pam`,
+  `pcd -check-account USER`, the daemon startup log and the installer. Do not suppress
+  those warnings.
 - Only accounts in the `accounts` table are managed; unknown accounts are allowed.
   `root` is rejected by the service. Preserve both safety rules.
 
@@ -73,9 +96,12 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
   `sddm-autologin`, ... they have their own account stack. `internal/pamhook` resolves
   `@include` chains to prove which services reach the module; `pcd` runs it at startup and
   `pcd -check-pam` prints it. `pcd -check-account USER` shows the stored rules and the exact
-  decision, which is how "the hook is active but the login works" is diagnosed. When a
-  managed session comes from an autologin service, `pcd` warns once per account. Do not
-  remove that warning: it is the only signal that a password-less login skipped the check.
+  decision, which is how "the hook is active but the login works" is diagnosed. `pcd
+  -check-daemon` asks the *running* daemon for a decision, which is how "the daemon is
+  down" (refuses everything) is told apart from "the hook is missing" (refuses nothing).
+  When a managed session comes from an autologin service, `pcd` warns once per account.
+  Do not remove that warning: it is the only signal that a password-less login skipped
+  the check.
 - When `grace_seconds > 0`, `pcd` warns the affected user before enforcing: `zenity`
   dialog when the account has a graphical session, else a desktop notification over
   the user's session bus. This lives in `internal/notify` (`*_linux.go` + `*_other.go`)
@@ -97,10 +123,14 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
   regenerates `common-account`, so a manual include is silently lost) or append
   `@include parental-control` to `/etc/pam.d/common-account` when that tool is missing, and
   append it to existing `*-autologin` services. It keeps a timestamped backup of every file
-  and refuses to add the include twice. Test in the Zorin VM snapshot with a root TTY
-  (Ctrl+Alt+F3) open, and know recovery: `pam-auth-update --disable parental-control`, or
-  remove `@include parental-control` from `/etc/pam.d/common-account` (or restore the
-  backup).
+  and refuses to add the include twice. **It must also refuse to wire PAM unless the
+  installed binary answers `pcd -check-daemon`**: a fail-closed hook with no backend fails
+  the account phase of every login that reaches the stack (the display manager, `su`,
+  `sudo`, and sssd/LDAP users through `pam_sss`), so the machine reaches no desktop at all.
+  That is the v0.0.9 regression trap. Test in the Zorin VM snapshot with a
+  root TTY (Ctrl+Alt+F3) open, and know recovery: `pam-auth-update --disable
+  parental-control`, or remove `@include parental-control` from
+  `/etc/pam.d/common-account` (or restore the backup).
 - `account required` is fail-closed. Keep `fail_open=0` unless the user explicitly wants
   availability over enforcement.
 - Admin UI defaults to `127.0.0.1:8090`. Plain HTTP on a LAN exposes the password; use the
@@ -116,7 +146,7 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
 
 ## Layout
 
-`cmd/{pcd,pcweb}` binaries · `internal/{config,store,policy,logind,ipc,service,webui,auth,notify,pamhook}` ·
+`cmd/{pcd,pcweb}` binaries · `internal/{config,store,policy,logind,ipc,service,webui,auth,notify,pamhook,autologin}` ·
 `pam/` C module · `packaging/` systemd units, PAM fragment and release Makefile ·
 `config/` examples · `scripts/install-release.sh` tarball installer ·
 `docs/SECURITY.md` threat model · `docs/STATUS.md` current state/handoff ·

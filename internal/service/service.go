@@ -109,13 +109,26 @@ func (s *Service) Run(ctx context.Context) error {
 	s.lastTick = time.Now()
 	ticker := time.NewTicker(s.cfg.Tick())
 	defer ticker.Stop()
+	// A failed sweep is retried every tick; log only transitions so an
+	// unavailable logind does not fill the journal with one line per tick.
+	var lastErr string
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := s.Sweep(ctx); err != nil {
+			err := s.Sweep(ctx)
+			switch {
+			case err == nil:
+				if lastErr != "" {
+					slog.Info("logind sweep recovered")
+					lastErr = ""
+				}
+			case err.Error() != lastErr:
 				slog.Error("logind sweep failed", "err", err)
+				lastErr = err.Error()
+			default:
+				slog.Debug("logind sweep still failing", "err", err)
 			}
 		}
 	}

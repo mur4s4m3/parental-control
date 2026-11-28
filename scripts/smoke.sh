@@ -68,6 +68,11 @@ curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null
 [ -S "$TMP/pam.sock" ]
 [ -S "$TMP/admin.sock" ]
 
+# The installer refuses to wire a fail-closed hook unless this probe succeeds.
+DAEMON_CHECK=$(sudo -n "$ROOT/bin/pcd" -config "$TMP/config.toml" -check-daemon)
+printf '%s\n' "$DAEMON_CHECK" | grep -q 'decision:    ALLOW'
+echo "check-daemon OK"
+
 JAR=$TMP/cookies
 
 csrf_from() {

@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.8   # dist/parental-control_0.0.8_linux_amd64.tar.gz
+make release VERSION=0.0.9   # dist/parental-control_0.0.9_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -112,7 +112,11 @@ Then wire the PAM hook:
 ```sh
 # 7. Keep a root TTY open (Ctrl+Alt+F3) while doing this.
 #    Debian, Ubuntu and Zorin ship /etc/pam.d/common-account.
-#    The release installer can do this for you (opt-in, makes a backup):
+#    Confirm the daemon answers first; a hook without a backend refuses
+#    every login:
+#      sudo bin/pcd -check-daemon
+#    The release installer can wire PAM for you (opt-in, verifies the daemon,
+#    makes a backup):
 #      sudo ./install.sh --enable-pam
 #    Or add the include manually (pam-auth-update can drop it later):
 ls -l /etc/pam.d/common-account
@@ -145,13 +149,13 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.8_linux_amd64.tar.gz
-cd parental-control_0.0.8_linux_amd64
+tar -xzf parental-control_0.0.9_linux_amd64.tar.gz
+cd parental-control_0.0.9_linux_amd64
 
 # Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
 
-# Or install and wire the PAM login check in one step (keep a root TTY open):
+# After the config is valid and the daemon answers, wire the login check:
 sudo ./install.sh --enable-pam
 ```
 
@@ -162,8 +166,21 @@ files in `/etc/parental-control`. By default it does **not** change PAM.
 `--enable-pam` installs a `pam-auth-update` profile when that tool exists
 (Debian, Ubuntu, Zorin), so the login check survives `common-account`
 regeneration; otherwise it appends `@include parental-control` once. Every file
-it changes gets a timestamped backup first. Then continue with steps 3-7 above
-(password hash, services).
+it changes gets a timestamped backup first.
+
+Because the hook is `account required`, enabling it while the daemon is down
+would refuse every login, including at boot. So `--enable-pam` first starts (and
+enables) `parental-control` and waits for `pcd -check-daemon` to succeed; if the
+daemon does not answer — for example because `password_hash` is still the
+placeholder — it leaves PAM untouched and prints how to fix it. Configure the
+daemon, then rerun `sudo ./install.sh --enable-pam`.
+
+If the account that logs in automatically is a managed one, use
+`--enable-pam --no-autologin-pam`: the `*-autologin` service is then left out of
+the PAM check, so the automatic login cannot be refused at boot, and `pcd`
+enforces the schedule by terminating the session instead. Without that flag the
+automatic login is gated — outside the account's hours no desktop starts, which
+is correct but looks like a boot failure.
 
 `sudo make install` is equivalent. Use `./install.sh --help` for `--prefix`,
 `--destdir`, `--pam-dir`, `--systemd-dir` and `--no-user`. Passing
@@ -172,11 +189,37 @@ and tests.
 
 ## Troubleshooting a login that is not refused
 
-`pcd` answers two questions; run these first, they are read-only.
+`pcd` answers three questions; run these first, they are read-only.
 
 ```sh
+sudo pcd -check-daemon              # is the daemon alive and answering?
 sudo pcd -check-pam                 # can a login be refused at all?
 sudo pcd -check-account <username>  # what would PAM be told right now?
+```
+
+Read them in that order: a dead daemon refuses *everything*, while a live
+daemon with no PAM hook refuses *nothing*. The two failures look completely
+different in the journal, and confusing them wastes time.
+
+### Step 0: the daemon
+
+```
+PAM socket:  /run/parental-control/pam.sock
+answered:    2ms
+backend for: root
+decision:    ALLOW unmanaged account
+The daemon is answering; a login reaching the hook is checked.
+```
+
+`connect: no such file or directory` or `connection refused` means no backend.
+Because the PAM line is `account required`, that is a **full lockout**: the
+display manager, `su`, `sudo`, `sshd` and anything else doing an account check
+is refused. This is the state that breaks a boot, and it is why a fail-closed
+hook is only enabled by the installer after this probe succeeds.
+
+```sh
+sudo systemctl restart parental-control
+sudo journalctl -u parental-control -b --no-pager | tail -30
 ```
 
 ### Step 1: `-check-pam`
@@ -237,17 +280,71 @@ signal.
 If neither login nor session is refused, the module answered `ALLOW`; go back to
 step 2.
 
+### Boot stalls, or stops just before the login screen
+
+Two settings cause this, and neither is in the daemon's policy:
+
+1. **`network-online.target` on `parental-control.service`.** The unit is
+   ordered `Before=systemd-user-sessions.service display-manager.service` so the
+   PAM socket exists before the first login. If it is also ordered after
+   `network-online.target`, the display manager waits for Wi-Fi. On a Wi-Fi
+   machine that can be a minute or more, and a saved network that needs a login
+   may never satisfy it. Nothing in this stack uses the network.
+
+   ```sh
+   systemctl show -p After --value parental-control | tr ' ' '\n' | grep -x network-online.target
+   ```
+
+   An answer means a drop-in added it. Remove it with
+   `sudo systemctl edit parental-control` (delete `Wants=`/`After=` for
+   `network-online.target`), then `sudo systemctl daemon-reload`.
+
+2. **Automatic login for a managed account.** GDM/LightDM/SDDM run the account
+   stack before the desktop appears. Outside that account's hours the PAM check
+   refuses the login, so no desktop starts: the policy is working, but the boot
+   looks stuck. `sudo pcd -check-pam` prints the configured account:
+
+   ```
+   configured autologin:        kid (gdm: /etc/gdm3/custom.conf)
+   ```
+
+   `sudo pcd -check-account kid` repeats it. Disable automatic login for
+   managed accounts and log in at the greeter instead; `install.sh` warns when
+   it detects this combination. If automatic login is required, reinstall with
+   `sudo ./install.sh --enable-pam --no-autologin-pam`: the automatic login is
+   then not gated by PAM (so it cannot stop the boot), and `pcd` still
+   terminates the session once the account is outside its hours — at the cost
+   of a short desktop before the next tick.
+
+If the machine is already stuck, press Ctrl+Alt+F3 and run `systemctl
+list-jobs`. A `parental-control.service` job waiting there names the dependency
+holding the display manager. From recovery, `journalctl -b -1
+-o short-monotonic --no-pager | tail -200` shows what the previous boot was
+waiting for, and `systemctl list-units --failed` lists what gave up.
+
 ### Recovery if logins break
 
 1. Keep or open a root TTY (Ctrl+Alt+F3) or boot a recovery shell.
-2. Disable the hook:
+2. Find out whether the daemon is the problem:
+   `sudo /usr/local/bin/pcd -check-daemon`. If it is not answering, start it
+   (`sudo systemctl restart parental-control`) and check
+   `journalctl -u parental-control -b`; that alone restores logins.
+3. If the daemon is fine, disable the hook:
    - `sudo pam-auth-update --disable parental-control` if that profile is
      installed, otherwise remove the `@include parental-control` line from
      `/etc/pam.d/common-account`;
    - remove it from any `/etc/pam.d/*-autologin` file the installer changed
      (each file has a `.parental-control.bak.<timestamp>` next to it).
-3. Run `sudo pam-auth-update` if needed; log in again.
-4. Fix the daemon: `journalctl -u parental-control -e`, `systemctl status parental-control`, and check socket permissions.
+4. Run `sudo pam-auth-update` if needed; log in again.
+5. Fix the daemon, then re-enable with `sudo ./install.sh --enable-pam`, which
+   refuses to wire the hook while the daemon is down.
+
+The daemon is designed not to get into that state: the PAM socket is created
+before anything else, `systemd-logind` is contacted lazily (a slow or missing
+system bus only pauses accounting), a broken admin socket or web user cannot
+stop it, the unit is ordered `Before=systemd-user-sessions.service
+display-manager.service`, and it restarts forever (`Restart=always`,
+`StartLimitIntervalSec=0`).
 
 ## Using it
 

@@ -11,6 +11,7 @@ PAM_DIR=
 SYSTEMD_DIR=/etc/systemd/system
 CREATE_USER=1
 ENABLE_PAM=0
+NO_AUTOLOGIN_PAM=0
 
 WEB_USER=parental-control-web
 WEB_GROUP=parental-control-web
@@ -30,13 +31,21 @@ Options:
   --enable-pam        enable login checks: installs a pam-auth-update profile
                       (Debian/Ubuntu/Zorin) or appends '@include
                       parental-control' to /etc/pam.d/common-account, and wires
-                      any *-autologin service (off by default)
+                      any *-autologin service (off by default). Refused while
+                      the daemon does not answer, because a fail-closed hook
+                      without a backend refuses every login.
+  --no-autologin-pam  with --enable-pam, leave *-autologin services alone.
+                      Automatic login then bypasses the login check and is only
+                      enforced by terminating the session, but it cannot make a
+                      boot stop before the desktop. Use this when automatic
+                      login is required for a managed account.
   -h, --help          show this help
 
 By default the script never edits /etc/pam.d; it only installs the
 parental-control fragment. --enable-pam is opt-in and makes a backup of every
-file it changes. Existing files in /etc/parental-control are kept; example
-configs are installed only when absent.
+file it changes. It also starts (and enables) parental-control to verify it
+before wiring the hook. Existing files in /etc/parental-control are kept;
+example configs are installed only when absent.
 EOF
 }
 
@@ -68,6 +77,10 @@ while [ $# -gt 0 ]; do
             ;;
         --enable-pam)
             ENABLE_PAM=1
+            shift
+            ;;
+        --no-autologin-pam)
+            NO_AUTOLOGIN_PAM=1
             shift
             ;;
         -h|--help)
@@ -186,88 +199,8 @@ install -Dm0644 "$SRC_DIR/etc/pam.d/parental-control" "$PAM_RULE_DIR/parental-co
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control.service" "$UNIT_DIR/parental-control.service"
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-web.service" "$UNIT_DIR/parental-control-web.service"
 
-# --enable-pam is the only way this script edits PAM. Every file it changes gets
-# a timestamped backup first, and nothing happens unless the flag is passed.
-#
-# On Debian/Ubuntu/Zorin the preferred mechanism is a pam-auth-update profile:
-# pam-auth-update owns /etc/pam.d/common-account and REGENERATES it, silently
-# dropping a manually appended "@include parental-control" line. The profile
-# below survives that, so it is installed and enabled when available. Otherwise
-# the include is appended directly.
-#
-# Autologin services are handled separately: they do not include common-account,
-# so without this an automatic login bypasses the check.
-PAM_ENABLED=0
-PAM_METHOD=none
-if [ "$ENABLE_PAM" -eq 1 ]; then
-    COMMON_ACCOUNT="$PAM_RULE_DIR/common-account"
-    if [ -f "$COMMON_ACCOUNT" ]; then
-        BACKUP="$COMMON_ACCOUNT.parental-control.bak.$(date +%Y%m%d%H%M%S)"
-        cp -a "$COMMON_ACCOUNT" "$BACKUP"
-    fi
-
-    PROFILE_SRC="$SRC_DIR/share/pam-configs/parental-control"
-    PROFILE_DEST="$DESTDIR/usr/share/pam-configs/parental-control"
-    if [ -f "$PROFILE_SRC" ]; then
-        install -Dm0644 "$PROFILE_SRC" "$PROFILE_DEST"
-    fi
-    if [ -z "$DESTDIR" ] && [ -f "$PROFILE_DEST" ] && command -v pam-auth-update >/dev/null 2>&1; then
-        if pam-auth-update --enable parental-control; then
-            PAM_ENABLED=1
-            PAM_METHOD=pam-auth-update
-            echo "enabled PAM login checks via pam-auth-update"
-            echo "  profile: /usr/share/pam-configs/parental-control"
-            echo "  this survives pam-auth-update regenerating /etc/pam.d/common-account"
-        else
-            echo "warning: pam-auth-update --enable parental-control failed; appending the include instead" >&2
-        fi
-    fi
-
-    if [ "$PAM_ENABLED" -eq 0 ]; then
-        if [ ! -f "$COMMON_ACCOUNT" ]; then
-            echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
-        elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
-            echo "PAM login checks already enabled in $COMMON_ACCOUNT"
-            PAM_ENABLED=1
-            PAM_METHOD=include
-        else
-            {
-                echo ""
-                echo "# Added by parental-control install.sh --enable-pam"
-                echo "@include parental-control"
-            } >> "$COMMON_ACCOUNT"
-            PAM_ENABLED=1
-            PAM_METHOD=include
-            echo "enabled PAM login checks in $COMMON_ACCOUNT"
-            echo "  backup: $BACKUP"
-            echo "  WARNING: pam-auth-update can regenerate this file and drop the line."
-            echo "           Keep a root TTY open. If logins break, remove the"
-            echo "           '@include parental-control' line from $COMMON_ACCOUNT."
-        fi
-    fi
-
-    # Display managers log in automatically through gdm-autologin,
-    # lightdm-autologin, ... which have their own account stack. Wire the ones
-    # that exist so automatic logins are checked too.
-    for autologin in gdm-autologin lightdm-autologin sddm-autologin lxdm-autologin mdm-autologin; do
-        file="$PAM_RULE_DIR/$autologin"
-        [ -f "$file" ] || continue
-        if grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$file"; then
-            echo "PAM login checks already enabled in $file"
-            continue
-        fi
-        backup="$file.parental-control.bak.$(date +%Y%m%d%H%M%S)"
-        cp -a "$file" "$backup"
-        {
-            echo ""
-            echo "# Added by parental-control install.sh --enable-pam"
-            echo "@include parental-control"
-        } >> "$file"
-        echo "enabled PAM login checks in $file (autologin)"
-        echo "  backup: $backup"
-    done
-fi
-
+# Configs and units are installed before any PAM change, so the daemon has
+# everything it needs when --enable-pam verifies that it actually runs.
 install -d -m0755 "$CONF_DIR"
 if [ -e "$CONF_DIR/config.toml" ]; then
     echo "keeping existing $CONF_DIR/config.toml"
@@ -292,6 +225,211 @@ if [ "$ROOT_INSTALL" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
         echo "systemd units reloaded"
     else
         echo "warning: systemctl daemon-reload failed; run it manually" >&2
+    fi
+
+    # The daemon is ordered before the display manager so the PAM socket exists
+    # at the first login. Anything that delays its start therefore delays the
+    # login screen. It uses no network, so ordering it after network-online is
+    # always wrong — and on Wi-Fi it can stall boot until the wait times out.
+    SYSTEMD_ORDERING=$(systemctl show -p After --value parental-control 2>/dev/null || true)
+    case " $SYSTEMD_ORDERING " in
+        *" network-online.target "*)
+            echo
+            echo "WARNING: parental-control.service is ordered after network-online.target."
+            echo "         It needs no network, and because it starts before the display"
+            echo "         manager, this makes the login screen wait for Wi-Fi."
+            echo "         Remove it: sudo systemctl edit parental-control"
+            echo "         (delete Wants=/After=network-online.target), then daemon-reload."
+            ;;
+    esac
+fi
+
+# --enable-pam is the only way this script edits PAM. Every file it changes gets
+# a timestamped backup first, and nothing happens unless the flag is passed.
+#
+# On Debian/Ubuntu/Zorin the preferred mechanism is a pam-auth-update profile:
+# pam-auth-update owns /etc/pam.d/common-account and REGENERATES it, silently
+# dropping a manually appended "@include parental-control" line. The profile
+# below survives that, so it is installed and enabled when available. Otherwise
+# the include is appended directly.
+#
+# Autologin services are handled separately: they do not include common-account,
+# so without this an automatic login bypasses the check.
+#
+# Wiring is refused while the daemon does not answer: with `account required` a
+# missing backend refuses EVERY login, including the boot-time ones. A machine
+# with the hook and no daemon has to be recovered from a root TTY.
+PAM_ENABLED=0
+PAM_METHOD=none
+COMMON_ACCOUNT="$PAM_RULE_DIR/common-account"
+
+if [ -f "$COMMON_ACCOUNT" ] && grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
+    PAM_ENABLED=1
+    PAM_METHOD=existing
+    echo "PAM login checks are already enabled in $COMMON_ACCOUNT"
+elif [ "$ENABLE_PAM" -eq 1 ]; then
+    PAM_READY=1
+    if [ -z "$DESTDIR" ] && [ "$ROOT_INSTALL" -eq 1 ]; then
+        if ! "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
+            echo "starting parental-control so the login backend can be verified..."
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl enable parental-control >/dev/null 2>&1 || true
+                systemctl start parental-control >/dev/null 2>&1 || true
+            fi
+            i=0
+            while [ "$i" -lt 15 ]; do
+                if "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
+                    break
+                fi
+                i=$((i + 1))
+                sleep 1
+            done
+        fi
+        if ! "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
+            PAM_READY=0
+        else
+            echo "verified: the daemon answers on its PAM socket"
+        fi
+    fi
+
+    if [ "$PAM_READY" -eq 0 ]; then
+        echo
+        echo "WARNING: PAM login checks were NOT enabled."
+        echo "         The daemon is not answering, and a fail-closed hook without a"
+        echo "         running daemon refuses every login, including at boot."
+        echo "         Fix the daemon first:"
+        echo "           $BIN_DIR/pcd -config $CONF_DIR/config.toml -check-daemon"
+        echo "           journalctl -u parental-control -b --no-pager | tail -30"
+        echo "         Then rerun: sudo ./install.sh --enable-pam"
+    else
+        PROFILE_SRC="$SRC_DIR/share/pam-configs/parental-control"
+        PROFILE_DEST="$DESTDIR/usr/share/pam-configs/parental-control"
+        if [ -f "$PROFILE_SRC" ]; then
+            install -Dm0644 "$PROFILE_SRC" "$PROFILE_DEST"
+        fi
+        if [ -z "$DESTDIR" ] && [ -f "$PROFILE_DEST" ] && command -v pam-auth-update >/dev/null 2>&1; then
+            if pam-auth-update --enable parental-control &&
+                grep -Eq 'pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
+                PAM_ENABLED=1
+                PAM_METHOD=pam-auth-update
+                echo "enabled PAM login checks via pam-auth-update"
+                echo "  profile: /usr/share/pam-configs/parental-control"
+                echo "  this survives pam-auth-update regenerating /etc/pam.d/common-account"
+            else
+                echo "warning: pam-auth-update did not add the hook; appending the include instead" >&2
+            fi
+        fi
+
+        if [ "$PAM_ENABLED" -eq 0 ]; then
+            if [ ! -f "$COMMON_ACCOUNT" ]; then
+                echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
+            elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
+                echo "PAM login checks already enabled in $COMMON_ACCOUNT"
+                PAM_ENABLED=1
+                PAM_METHOD=include
+            else
+                BACKUP="$COMMON_ACCOUNT.parental-control.bak.$(date +%Y%m%d%H%M%S)"
+                cp -a "$COMMON_ACCOUNT" "$BACKUP"
+                {
+                    echo ""
+                    echo "# Added by parental-control install.sh --enable-pam"
+                    echo "@include parental-control"
+                } >> "$COMMON_ACCOUNT"
+                PAM_ENABLED=1
+                PAM_METHOD=include
+                echo "enabled PAM login checks in $COMMON_ACCOUNT"
+                echo "  backup: $BACKUP"
+                echo "  WARNING: pam-auth-update can regenerate this file and drop the line."
+                echo "           Keep a root TTY open. If logins break, remove the"
+                echo "           '@include parental-control' line from $COMMON_ACCOUNT."
+            fi
+        fi
+
+        # Display managers log in automatically through gdm-autologin,
+        # lightdm-autologin, ... which have their own account stack. By default
+        # wire the ones that exist so automatic logins are checked too.
+        #
+        # --no-autologin-pam leaves them alone. That is the supported choice when
+        # automatic login is required for a managed account: the login then
+        # always succeeds and pcd terminates the session outside the allowed
+        # hours, instead of refusing a login nobody asked for at boot.
+        if [ "$NO_AUTOLOGIN_PAM" -eq 1 ]; then
+            echo "note: --no-autologin-pam: automatic logins are NOT gated by PAM;"
+            echo "      pcd still terminates their sessions outside the allowed hours."
+            echo "      A previous install may have added the include to these files;"
+            echo "      check /etc/pam.d/gdm-autologin (and the other *-autologin files)."
+        else
+            for autologin in gdm-autologin lightdm-autologin sddm-autologin lxdm-autologin mdm-autologin; do
+                file="$PAM_RULE_DIR/$autologin"
+                [ -f "$file" ] || continue
+                if grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$file"; then
+                    echo "PAM login checks already enabled in $file"
+                    continue
+                fi
+                backup="$file.parental-control.bak.$(date +%Y%m%d%H%M%S)"
+                cp -a "$file" "$backup"
+                {
+                    echo ""
+                    echo "# Added by parental-control install.sh --enable-pam"
+                    echo "@include parental-control"
+                } >> "$file"
+                echo "enabled PAM login checks in $file (autologin)"
+                echo "  backup: $backup"
+            done
+        fi
+    fi
+fi
+
+# Whatever mechanism is active, a hook without a backend refuses every login.
+# Say so loudly instead of letting the next reboot discover it.
+if [ "$PAM_ENABLED" -eq 1 ] && [ -z "$DESTDIR" ] && [ "$ROOT_INSTALL" -eq 1 ]; then
+    if ! "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
+        echo
+        echo "WARNING: the PAM hook is active but the daemon is not answering."
+        echo "         Every login is refused until it does."
+        echo "         Diagnose: $BIN_DIR/pcd -config $CONF_DIR/config.toml -check-daemon"
+        echo "                   journalctl -u parental-control -b --no-pager | tail -30"
+        echo "         Recovery is in the README, 'Recovery if logins break'."
+    fi
+fi
+
+# Automatic login runs the account stack at boot with nobody there to retry.
+# For a managed account that means: outside its hours the login is refused and
+# no desktop starts, which looks like a broken boot rather than a policy.
+if [ -z "$DESTDIR" ] && [ "$ROOT_INSTALL" -eq 1 ]; then
+    AUTOLOGIN=$("$BIN_DIR/pcd" -check-autologin 2>/dev/null || true)
+    if [ -n "$AUTOLOGIN" ]; then
+        AUTOLOGIN_USER=${AUTOLOGIN%% *}
+        if [ -f "$CONF_DIR/config.toml" ] &&
+            "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-account "$AUTOLOGIN_USER" 2>/dev/null |
+            grep -q '^managed:[[:space:]]*yes'; then
+            if [ "$NO_AUTOLOGIN_PAM" -eq 1 ]; then
+                echo "note: automatic login is enabled for the managed account $AUTOLOGIN_USER"
+                echo "      ($AUTOLOGIN). PAM does not gate it, and pcd terminates the"
+                echo "      session outside the allowed hours."
+            else
+                echo
+                echo "WARNING: automatic login is enabled for the managed account $AUTOLOGIN_USER"
+                echo "         ($AUTOLOGIN)."
+                echo "         Outside its allowed hours the PAM check refuses that login at"
+                echo "         boot and no desktop starts. Either disable automatic login,"
+                echo "         keep the account unmanaged, or reinstall with"
+                echo "         --enable-pam --no-autologin-pam (session enforcement only)."
+            fi
+        else
+            echo "note: automatic login is enabled for $AUTOLOGIN (not a managed account)"
+        fi
+
+        if [ "$NO_AUTOLOGIN_PAM" -eq 1 ]; then
+            for file in "$PAM_RULE_DIR"/*-autologin; do
+                [ -f "$file" ] || continue
+                if grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$file"; then
+                    echo "WARNING: $file still contains the parental-control hook, so"
+                    echo "         automatic login is still refused outside the account's hours."
+                    echo "         Remove that line to use session enforcement instead."
+                fi
+            done
+        fi
     fi
 fi
 
@@ -329,15 +467,17 @@ fi
 
 if [ "$ROOT_INSTALL" -eq 1 ]; then
     if [ "$PAM_ENABLED" -eq 1 ]; then
-        PAM_ADVICE="  5. PAM login checks are enabled. Verify with: $PREFIX/bin/pcd -check-pam
+        PAM_ADVICE="  5. PAM login checks are enabled. Verify both sides:
+       sudo $PREFIX/bin/pcd -check-pam      # is the hook in the login path?
+       sudo $PREFIX/bin/pcd -check-daemon   # is the daemon answering now?
      Keep a root TTY open.
      Recovery: sudo pam-auth-update --disable parental-control  (if available),
      or remove '@include parental-control' from /etc/pam.d/common-account,
      and from any /etc/pam.d/*-autologin file this run changed."
     else
-        PAM_ADVICE="  5. Only then wire the PAM hook (or rerun with --enable-pam):
-       sudo $PREFIX/bin/pcd -check-pam   # shows what is still missing
-       echo '@include parental-control' | sudo tee -a /etc/pam.d/common-account
+        PAM_ADVICE="  5. Wire the PAM hook only after the daemon answers:
+       sudo $PREFIX/bin/pcd -check-daemon
+       sudo ./install.sh --enable-pam     # refuses to wire PAM if it does not
      Keep a root TTY open; see /usr/share/doc/parental-control/README.md."
     fi
     cat <<EOF

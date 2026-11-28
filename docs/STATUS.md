@@ -1,6 +1,6 @@
 # Status and handoff
 
-Updated: 2026-11-11
+Updated: 2026-11-28
 
 This note records what is done, what was actually verified, and what remains.
 `AGENTS.md` is the durable contributor guide; this file is the snapshot.
@@ -11,18 +11,24 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.8` is the current GitHub Release (private repository). It installs a
-`pam-auth-update` profile with `--enable-pam`, so the login check survives
-`common-account` regeneration, and warns when that file lost the hook.
-`v0.0.7` added `pcd -check-account`, which prints the stored rules and the exact
-PAM decision for one account, and quiets the `-check-pam` report (backups are
-ignored). `v0.0.6` added `pcd -check-pam`, the startup PAM wiring warning,
-autologin detection and autologin service wiring in the installer. `v0.0.5`
-added the opt-in installer
-PAM wiring and the grace-period desktop warning, `v0.0.4` added journal
-logging, `v0.0.3` fixed installer ownership and unit reloading, `v0.0.2` fixed
-logind session listing and `v0.0.1` was the first. All ship a self-installing
-Linux amd64 archive. See **Releases** below.
+`v0.0.9` is the current GitHub Release (private repository). It hardens the
+boot path so a fail-closed hook cannot lock the machine out: the PAM socket is
+created first, logind is connected lazily with retries, a broken admin
+socket/web user is non-fatal, the unit restarts forever and is ordered before
+`systemd-user-sessions`/the display manager, and the installer refuses to wire
+PAM unless `pcd -check-daemon` answers. It also adds that flag.
+
+`v0.0.8` installs the `pam-auth-update` profile with `--enable-pam`, so the
+login check survives `common-account` regeneration, and warns when that file
+lost the hook. `v0.0.7` added `pcd -check-account`, which prints the stored
+rules and the exact PAM decision for one account, and quiets the `-check-pam`
+report (backups are ignored). `v0.0.6` added `pcd -check-pam`, the startup PAM
+wiring warning, autologin detection and autologin service wiring in the
+installer. `v0.0.5` added the opt-in installer PAM wiring and the grace-period
+desktop warning, `v0.0.4` added journal logging, `v0.0.3` fixed installer
+ownership and unit reloading, `v0.0.2` fixed logind session listing and
+`v0.0.1` was the first. All ship a self-installing Linux amd64 archive. See
+**Releases** below.
 
 Implemented:
 
@@ -92,10 +98,15 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.8` (2026-11-11) is the current release. It adds the `pam-auth-update`
-profile installed by `--enable-pam` (the login check then survives
-`common-account` regeneration) and the stale-`common-account` warning. Notes:
-`docs/releases/v0.0.8.md`.
+`v0.0.9` (2026-11-28) is the current release. It makes the daemon survive a
+boot where logind/the system bus is not ready, creates the PAM socket before
+anything optional, restarts without a systemd start limit, and refuses to wire
+PAM from the installer unless the daemon answers. Notes:
+`docs/releases/v0.0.9.md`.
+
+`v0.0.8` added the `pam-auth-update` profile installed by `--enable-pam` (the
+login check then survives `common-account` regeneration) and the
+stale-`common-account` warning.
 
 `v0.0.7` added `pcd -check-account`, a dry run of the PAM decision with the
 stored rules, and stops listing installer backups as PAM services.
@@ -144,6 +155,41 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
   `pam-auth-update` regenerating `common-account` silently drops a manually
   appended `@include parental-control` — hence the profile in v0.0.8.
 
+## Boot hazard: autologin plus a network ordering
+
+After the denial worked, a boot with the hook enabled appeared to depend on
+`network-online`, a `sssd.service` start job was reported failed, and disabling
+the hook from recovery restored the boot. It reproduces with automatic login
+enabled, and adding `network-online.target` to the unit did not help: the boot
+stops just before GDM would show the login screen. No journal from a failed
+boot has been captured.
+
+SSSD itself was a bystander, not a cause: it runs no PAM check to start, and a
+fail-closed module cannot make it exit. A failed `sssd.service` job is what a
+start delayed behind the display manager looks like when its timeout expires,
+and its users' logins are simply part of the same shared `common-account` stack.
+
+Two mechanisms fit, and v0.0.9 addresses both:
+
+1. **Automatic login for the managed account.** GDM runs the account stack
+   before the desktop appears; outside the account's hours the PAM check refuses
+   that login, and GDM has nobody to ask for a password. `pcd -check-pam` now
+   names the configured account (`configured autologin: ...`), and the daemon
+   and installer warn when it is managed.
+2. **`network-online.target` on `parental-control.service`.** The unit starts
+   before the display manager, so `network-online → pcd → display-manager` makes
+   the login screen wait for Wi-Fi. Nothing here uses the network. The installer
+   now reports this ordering; the README explains how to remove the drop-in.
+
+A third possibility is covered by the daemon hardening: a fail-closed hook with
+no backend refuses every account check. `pcd -check-daemon` distinguishes it.
+
+If it recurs, capture from the failing boot (Ctrl+Alt+F3 on the stuck screen):
+`systemctl list-jobs`, `systemctl show -p After --value parental-control`, and
+afterwards `journalctl -b -1 -o short-monotonic --no-pager | tail -200`,
+`journalctl -b -1 -u parental-control -u gdm -u sssd`,
+`systemctl list-units --failed`.
+
 ## Not verified yet
 
 - `on_expiry = "lock"` against a live session.
@@ -151,16 +197,23 @@ Keep credentials out of the repository; use `gh auth login` or a short-lived
 - The full systemd unit sandbox (units have been installed to a `DESTDIR`, not
   started under systemd) and a zero-budget login denial.
 - The recovery procedure on the VM (only unit-tested).
+- v0.0.9 on a **cold boot with the network down**: the daemon must answer
+  before the display manager, and `-check-daemon` must succeed immediately
+  after boot.
 
 ## Remaining VM checks
 
 1. Snapshot the VM before changing PAM.
-2. Set a zero daily budget for the child, confirm the login is refused, restore.
-3. Set `on_expiry = "lock"` and `grace_seconds = 30`: confirm the dialog appears
+2. Reboot with Wi-Fi disconnected and confirm the machine boots normally with
+   the hook enabled; then run `sudo pcd -check-daemon`.
+3. With automatic login **disabled** for the managed account, confirm the
+   greeter appears at boot and an off-hours password login is refused.
+4. Set a zero daily budget for the child, confirm the login is refused, restore.
+5. Set `on_expiry = "lock"` and `grace_seconds = 30`: confirm the dialog appears
    and the session locks instead of closing.
-4. Test recovery: `sudo pam-auth-update --disable parental-control`, confirm the
+6. Test recovery: `sudo pam-auth-update --disable parental-control`, confirm the
    login works again, then re-enable.
-5. Check `timedatectl` — windows and daily usage keys use local time.
+7. Check `timedatectl` — windows and daily usage keys use local time.
 
 ## Environment notes
 

@@ -12,13 +12,16 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 
+	"github.com/mur4s4m3/parental-control/internal/autologin"
 	"github.com/mur4s4m3/parental-control/internal/config"
 	"github.com/mur4s4m3/parental-control/internal/ipc"
 	"github.com/mur4s4m3/parental-control/internal/logind"
@@ -35,17 +38,27 @@ const maxPasswordBytes = 72
 
 func main() {
 	var (
-		configPath   string
-		hashPassword bool
-		checkPAM     bool
-		checkAccount string
+		configPath     string
+		showVersion    bool
+		hashPassword   bool
+		checkPAM       bool
+		checkAccount   string
+		checkDaemon    bool
+		checkAutologin bool
 	)
 	flag.StringVar(&configPath, "config", "/etc/parental-control/config.toml", "path to daemon config")
+	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.BoolVar(&hashPassword, "hash-password", false, "read a password from stdin and print its bcrypt hash")
 	flag.BoolVar(&checkPAM, "check-pam", false, "print whether PAM logins actually reach the parental-control module, then exit")
 	flag.StringVar(&checkAccount, "check-account", "", "print the stored rules and the PAM decision for USERNAME, then exit")
+	flag.BoolVar(&checkDaemon, "check-daemon", false, "ask the running daemon for a PAM decision, then exit (run with sudo)")
+	flag.BoolVar(&checkAutologin, "check-autologin", false, "print the account the display manager logs in automatically, then exit")
 	flag.Parse()
 
+	if showVersion {
+		fmt.Println(version)
+		return
+	}
 	if hashPassword {
 		if err := hashPasswordCommand(os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "hash-password:", err)
@@ -57,9 +70,24 @@ func main() {
 		fmt.Print(pamStatusText())
 		return
 	}
+	if checkAutologin {
+		cfg, ok := autologin.Detect()
+		if !ok {
+			return
+		}
+		fmt.Println(cfg.String())
+		return
+	}
 	if checkAccount != "" {
 		if err := checkAccountCommand(configPath, checkAccount, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "check-account:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if checkDaemon {
+		if err := checkDaemonCommand(configPath, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "check-daemon:", err)
 			os.Exit(1)
 		}
 		return
@@ -106,6 +134,12 @@ func pamStatusText() string {
 	} else {
 		b.WriteString("autologin:                   none detected\n")
 	}
+	if cfg, ok := autologin.Detect(); ok {
+		fmt.Fprintf(&b, "configured autologin:        %s\n", cfg)
+		b.WriteString("  The display manager logs this account in at boot without a password.\n")
+		b.WriteString("  If it is a managed account, the login is refused outside its hours\n")
+		b.WriteString("  and no desktop starts; disable automatic login for managed accounts.\n")
+	}
 	return b.String()
 }
 
@@ -148,9 +182,82 @@ func checkAccountCommand(configPath, username string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, pamWiringLine())
+	if cfg, ok := autologin.Detect(); ok && cfg.User == username {
+		fmt.Fprintf(out, "automatic login: yes (%s: %s)\n", cfg.Kind, cfg.Source)
+	}
 	fmt.Fprintln(out)
 	_, err = io.WriteString(out, explain.Text())
 	return err
+}
+
+// checkDaemonCommand proves the running daemon answers on its PAM socket. With
+// a fail-closed hook, a socket that nobody serves refuses every login, so this
+// is the check to run before enabling PAM and the first thing to look at when
+// logins suddenly fail.
+func checkDaemonCommand(configPath string, out io.Writer) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("%w\n  The daemon cannot start with this config, so PAM would refuse every login.", err)
+	}
+	username := currentUsername()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	reply, err := ipc.PAMClient{Path: cfg.Daemon.PAMSocket}.Check(ctx, username)
+	if err != nil {
+		return fmt.Errorf("%w\n  The PAM hook fails closed in this state: every login is refused.\n  Start it: sudo systemctl start parental-control\n  Diagnose: journalctl -u parental-control -b --no-pager | tail -30\n  If logins are already broken, see 'Recovery if logins break' in the README.", err)
+	}
+	fmt.Fprintf(out, "PAM socket:  %s\n", cfg.Daemon.PAMSocket)
+	fmt.Fprintf(out, "answered:    %s\n", time.Since(start).Round(time.Millisecond))
+	fmt.Fprintf(out, "backend for: %s\n", username)
+	if reply.Allowed {
+		fmt.Fprintf(out, "decision:    ALLOW %s\n", reply.Message)
+	} else {
+		fmt.Fprintf(out, "decision:    DENY %s\n", reply.Message)
+	}
+	fmt.Fprintln(out, "The daemon is answering; a login reaching the hook is checked.")
+	return nil
+}
+
+// currentUsername is used only for the diagnostic probe. os/user is CGO-free, so
+// for an account that comes from sssd/LDAP the lookup can fail; fall back to the
+// environment and finally to root, which the daemon always treats as unmanaged.
+func currentUsername() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if name := os.Getenv("SUDO_USER"); name != "" {
+		return name
+	}
+	if name := os.Getenv("USER"); name != "" {
+		return name
+	}
+	return "root"
+}
+
+// warnAutologinTarget reports a display manager that logs a *managed* account
+// in at boot. Nobody is there to retry, so outside that account's hours PAM
+// refuses the login and the desktop never starts — a boot that looks broken
+// even though the policy is working as configured.
+func warnAutologinTarget(ctx context.Context, st *store.Store) {
+	cfg, ok := autologin.Detect()
+	if !ok {
+		return
+	}
+	_, managed, err := st.GetAccount(ctx, cfg.User)
+	if err != nil {
+		slog.Debug("autologin: cannot check whether the account is managed", "user", cfg.User, "err", err)
+		return
+	}
+	if !managed {
+		slog.Info("automatic login configured for an unmanaged account", "user", cfg.User, "source", cfg.Source)
+		return
+	}
+	slog.Warn("automatic login is enabled for a managed account; outside its allowed hours PAM refuses that login at boot and no desktop starts",
+		"user", cfg.User,
+		"source", cfg.Source,
+		"fix", "disable automatic login for this account, or keep it unmanaged")
 }
 
 // logPAMStatus records at startup whether logins are actually checked. Without
@@ -258,6 +365,8 @@ func run(configPath string) error {
 	}
 	defer st.Close()
 
+	// logind is contacted lazily: a daemon started before the system bus is
+	// still able to answer PAM checks, which is what matters during boot.
 	lm, err := logind.New(cfg.Logind.Enabled)
 	if err != nil {
 		return err
@@ -267,21 +376,33 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The PAM socket comes first. With `account required` in common-account a
+	// missing backend refuses every login, so nothing optional (the admin
+	// socket, logind, pcweb) may prevent it from being created.
 	pamServer, err := ipc.NewPAMServer(cfg.Daemon.PAMSocket, svc)
 	if err != nil {
 		return err
 	}
+	defer pamServer.Close()
+
 	adminServer, err := ipc.NewAdminServer(cfg.Daemon.AdminSocket, cfg.Daemon.WebUser, svc)
 	if err != nil {
-		pamServer.Close()
-		return err
+		// The web UI is optional. A missing web user or socket must not take
+		// the login gate down with it.
+		slog.Warn("admin socket disabled; pcweb cannot manage accounts until this is fixed",
+			"path", cfg.Daemon.AdminSocket,
+			"err", err,
+			"fix", "check daemon.web_user in the config and that the user exists")
+		adminServer = nil
+	} else {
+		defer adminServer.Close()
 	}
-	defer adminServer.Close()
-	defer pamServer.Close()
 
 	errCh := make(chan error, 3)
 	go func() { errCh <- pamServer.Serve(ctx) }()
-	go func() { errCh <- adminServer.Serve(ctx) }()
+	if adminServer != nil {
+		go func() { errCh <- adminServer.Serve(ctx) }()
+	}
 	go func() { errCh <- svc.Run(ctx) }()
 
 	slog.Info("parental-control daemon started",
@@ -292,6 +413,7 @@ func run(configPath string) error {
 		"logind", cfg.Logind.Enabled,
 	)
 	logPAMStatus()
+	warnAutologinTarget(ctx, st)
 
 	select {
 	case <-ctx.Done():
@@ -303,6 +425,8 @@ func run(configPath string) error {
 		}
 	}
 	pamServer.Close()
-	adminServer.Close()
+	if adminServer != nil {
+		adminServer.Close()
+	}
 	return nil
 }

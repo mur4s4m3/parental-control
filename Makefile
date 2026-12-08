@@ -71,6 +71,7 @@ install-pam:
 
 install-units:
 	install -Dm0644 packaging/systemd/parental-control.service $(DESTDIR)$(SYSTEMD_DIR)/parental-control.service
+	install -Dm0644 packaging/systemd/parental-control-pam.socket $(DESTDIR)$(SYSTEMD_DIR)/parental-control-pam.socket
 	install -Dm0644 packaging/systemd/parental-control-web.service $(DESTDIR)$(SYSTEMD_DIR)/parental-control-web.service
 
 install-docs:
@@ -119,7 +120,7 @@ release: test
 	install -m0644 pam/pam_parentalcontrol.so "$$stage/lib/security/"; \
 	install -m0644 packaging/pam.d/parental-control "$$stage/etc/pam.d/"; \
 	install -m0644 packaging/pam-configs/parental-control "$$stage/share/pam-configs/"; \
-	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-web.service "$$stage/etc/systemd/system/"; \
+	install -m0644 packaging/systemd/parental-control.service packaging/systemd/parental-control-pam.socket packaging/systemd/parental-control-web.service "$$stage/etc/systemd/system/"; \
 	install -m0644 config/config.toml.example config/web.toml.example "$$stage/etc/parental-control/"; \
 	install -m0644 README.md CHANGELOG.md docs/SECURITY.md docs/STATUS.md "$$stage/share/doc/parental-control/"; \
 	install -m0755 scripts/install-release.sh "$$stage/install.sh"; \

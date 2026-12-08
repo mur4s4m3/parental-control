@@ -1,12 +1,6 @@
 # pam-auth-update profile for Parental Control.
 #
-# Installed only by `install.sh --enable-pam`. It keeps the account check in
+# Installed only by install.sh --enable-pam. It keeps the account check in
 # /etc/pam.d/common-account when pam-auth-update regenerates that file (for
 # example during a package upgrade), which otherwise silently drops a manually
-# added "@include parental-control" line.
-Name: Parental Control
-Default: yes
-Priority: 512
-Account-Type: Primary
-Account:
-	required	pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd
+# added 

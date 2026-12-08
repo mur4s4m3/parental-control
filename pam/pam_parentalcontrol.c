@@ -262,14 +262,26 @@ PAM_EXTERN int pam_sm_acct_mgmt(pam_handle_t *pamh, int flags, int argc, const c
     };
     parse_options(argc, argv, &opts);
 
-    if (service_exempt(pamh, opts.exempt_services)) {
-        return PAM_SUCCESS;
-    }
-
     const char *user = NULL;
     if (pam_get_user(pamh, &user, NULL) != PAM_SUCCESS || user == NULL || !username_ok(user)) {
         pam_syslog(pamh, LOG_ERR, "parental-control: invalid or missing username");
         return opts.fail_open ? PAM_SUCCESS : PAM_SYSTEM_ERR;
+    }
+
+    /*
+     * Root is never managed and is the recovery path when a fail-closed hook
+     * has no healthy backend. This is not a bypass: authenticating as root
+     * still requires root credentials.
+     */
+    if (strcmp(user, "root") == 0) {
+        if (opts.debug) {
+            pam_syslog(pamh, LOG_INFO, "parental-control: allowing root (recovery bypass)");
+        }
+        return PAM_SUCCESS;
+    }
+
+    if (service_exempt(pamh, opts.exempt_services)) {
+        return PAM_SUCCESS;
     }
 
     int fd = connect_backend(opts.socket_path, opts.timeout_ms);

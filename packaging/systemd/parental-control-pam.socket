@@ -1,0 +1,15 @@
+[Unit]
+Description=Parental Control PAM socket
+Documentation=file:/usr/share/doc/parental-control/README.md
+Before=systemd-user-sessions.service display-manager.service
+
+[Socket]
+ListenStream=/run/parental-control/pam.sock
+SocketMode=0600
+SocketUser=root
+SocketGroup=root
+DirectoryMode=0755
+Service=parental-control.service
+
+[Install]
+WantedBy=sockets.target

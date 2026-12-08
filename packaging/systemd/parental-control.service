@@ -6,19 +6,24 @@ Documentation=file:/usr/share/doc/parental-control/README.md
 After=systemd-logind.service
 Wants=systemd-logind.service
 # The PAM socket must exist before anything can ask for a login decision.
-# Without this the first login of a boot can race the daemon and be refused by
-# a fail-closed hook.
+# systemd owns the socket when socket activation is enabled; the service also
+# creates it itself as a fallback, so the socket unit is not strictly required.
+After=parental-control-pam.socket
+Wants=parental-control-pam.socket
 Before=systemd-user-sessions.service display-manager.service
 ConditionPathExists=/etc/parental-control/config.toml
-# Never give up restarting: with `account required` in common-account a daemon
-# that stays down refuses every login, including the display manager's.
+# Never give up restarting: with a strict fail-closed hook a daemon that stays
+# down refuses every login, including the display manager's.
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=/usr/local/bin/pcd -config /etc/parental-control/config.toml
 Restart=always
 RestartSec=1s
+# Watchdog restarts a hung daemon (deadlock/stuck D-Bus). The daemon also
+# pings every sweep; this value only needs to be comfortably above tick_seconds.
+WatchdogSec=60s
 
 # The daemon must run as root: the PAM socket is root-only and logind's
 # TerminateSession/LockSession methods require authorization.
@@ -44,3 +49,4 @@ LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target
+Also=parental-control-pam.socket

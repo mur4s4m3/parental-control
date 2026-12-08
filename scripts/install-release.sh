@@ -12,6 +12,7 @@ SYSTEMD_DIR=/etc/systemd/system
 CREATE_USER=1
 ENABLE_PAM=0
 NO_AUTOLOGIN_PAM=0
+ON_ERROR=allow
 
 WEB_USER=parental-control-web
 WEB_GROUP=parental-control-web
@@ -32,8 +33,11 @@ Options:
                       (Debian/Ubuntu/Zorin) or appends '@include
                       parental-control' to /etc/pam.d/common-account, and wires
                       any *-autologin service (off by default). Refused while
-                      the daemon does not answer, because a fail-closed hook
-                      without a backend refuses every login.
+                      the daemon does not answer.
+  --on-error POLICY   with --enable-pam: 'allow' (default) means a broken or
+                      unreachable daemon lets the login proceed and session
+                      enforcement still applies; 'deny' means any backend error
+                      refuses every login (full lockout until pcd answers).
   --no-autologin-pam  with --enable-pam, leave *-autologin services alone.
                       Automatic login then bypasses the login check and is only
                       enforced by terminating the session, but it cannot make a
@@ -82,6 +86,14 @@ while [ $# -gt 0 ]; do
         --no-autologin-pam)
             NO_AUTOLOGIN_PAM=1
             shift
+            ;;
+        --on-error)
+            [ $# -ge 2 ] || { echo "missing value for --on-error" >&2; exit 2; }
+            case "$2" in
+                allow|deny) ON_ERROR=$2 ;;
+                *) echo "invalid --on-error value: $2 (use allow or deny)" >&2; exit 2 ;;
+            esac
+            shift 2
             ;;
         -h|--help)
             usage
@@ -197,6 +209,9 @@ install -Dm0755 "$SRC_DIR/bin/pcweb" "$BIN_DIR/pcweb"
 install -Dm0644 "$SRC_DIR/lib/security/pam_parentalcontrol.so" "$PAM_INSTALL_DIR/pam_parentalcontrol.so"
 install -Dm0644 "$SRC_DIR/etc/pam.d/parental-control" "$PAM_RULE_DIR/parental-control"
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control.service" "$UNIT_DIR/parental-control.service"
+if [ -f "$SRC_DIR/etc/systemd/system/parental-control-pam.socket" ]; then
+    install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-pam.socket" "$UNIT_DIR/parental-control-pam.socket"
+fi
 install -Dm0644 "$SRC_DIR/etc/systemd/system/parental-control-web.service" "$UNIT_DIR/parental-control-web.service"
 
 # Configs and units are installed before any PAM change, so the daemon has
@@ -256,23 +271,29 @@ fi
 # Autologin services are handled separately: they do not include common-account,
 # so without this an automatic login bypasses the check.
 #
-# Wiring is refused while the daemon does not answer: with `account required` a
-# missing backend refuses EVERY login, including the boot-time ones. A machine
-# with the hook and no daemon has to be recovered from a root TTY.
+# Wiring is refused while the daemon does not answer. Even in the resilient
+# on-error=allow mode we refuse to wire blindly so the operator sees and fixes
+# a broken daemon before relying on it.
 PAM_ENABLED=0
 PAM_METHOD=none
 COMMON_ACCOUNT="$PAM_RULE_DIR/common-account"
 
+ALREADY_ENABLED=0
 if [ -f "$COMMON_ACCOUNT" ] && grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
     PAM_ENABLED=1
     PAM_METHOD=existing
-    echo "PAM login checks are already enabled in $COMMON_ACCOUNT"
-elif [ "$ENABLE_PAM" -eq 1 ]; then
+    ALREADY_ENABLED=1
+    if [ "$ENABLE_PAM" -eq 0 ]; then
+        echo "PAM login checks are already enabled in $COMMON_ACCOUNT"
+    fi
+fi
+if [ "$ENABLE_PAM" -eq 1 ]; then
     PAM_READY=1
     if [ -z "$DESTDIR" ] && [ "$ROOT_INSTALL" -eq 1 ]; then
         if ! "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
             echo "starting parental-control so the login backend can be verified..."
             if command -v systemctl >/dev/null 2>&1; then
+                systemctl enable --now parental-control-pam.socket >/dev/null 2>&1 || true
                 systemctl enable parental-control >/dev/null 2>&1 || true
                 systemctl start parental-control >/dev/null 2>&1 || true
             fi
@@ -294,39 +315,71 @@ elif [ "$ENABLE_PAM" -eq 1 ]; then
 
     if [ "$PAM_READY" -eq 0 ]; then
         echo
-        echo "WARNING: PAM login checks were NOT enabled."
-        echo "         The daemon is not answering, and a fail-closed hook without a"
-        echo "         running daemon refuses every login, including at boot."
+        echo "WARNING: PAM login checks were NOT enabled/updated."
+        echo "         The daemon is not answering. The installer refuses to wire PAM"
+        echo "         until pcd -check-daemon succeeds, so a broken config never lands"
+        echo "         in the login stack unnoticed."
+        if [ "$ON_ERROR" = "deny" ]; then
+            echo "         On-error deny would also make a missing backend refuse every login."
+        else
+            echo "         On-error allow is resilient at runtime, but the initial wiring still"
+            echo "         requires a healthy daemon. After wiring you can rerun --enable-pam to switch modes."
+        fi
         echo "         Fix the daemon first:"
         echo "           $BIN_DIR/pcd -config $CONF_DIR/config.toml -check-daemon"
         echo "           journalctl -u parental-control -b --no-pager | tail -30"
-        echo "         Then rerun: sudo ./install.sh --enable-pam"
+        echo "         Then rerun: sudo ./install.sh --enable-pam --on-error=$ON_ERROR"
     else
         PROFILE_SRC="$SRC_DIR/share/pam-configs/parental-control"
         PROFILE_DEST="$DESTDIR/usr/share/pam-configs/parental-control"
         if [ -f "$PROFILE_SRC" ]; then
             install -Dm0644 "$PROFILE_SRC" "$PROFILE_DEST"
         fi
+        if [ "$ON_ERROR" = "allow" ]; then
+            PAM_ACTION="[success=ok perm_denied=bad default=ignore]"
+            ON_ERROR_NOTE="a missing/broken daemon lets logins proceed (session enforcement still applies)"
+        else
+            PAM_ACTION="required"
+            ON_ERROR_NOTE="a missing/broken daemon REFUSES every login (full lockout until pcd answers)"
+        fi
+        if [ -f "$PROFILE_DEST" ]; then
+            tmp=$(mktemp)
+            awk -v act="	$PAM_ACTION	pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd" '
+                /^Account:$/ { print; getline; print act; next } { print }
+            ' "$PROFILE_DEST" > "$tmp" && mv "$tmp" "$PROFILE_DEST"
+        fi
+        # The fragment is used by the @include fallback and by manual installs.
+        # Rewrite it to match the selected on-error policy.
+        if [ -f "$PAM_RULE_DIR/parental-control" ]; then
+            tmp=$(mktemp)
+            grep -v '^account[[:space:]].*pam_parentalcontrol' "$PAM_RULE_DIR/parental-control" > "$tmp" || true
+            printf '%s\n' "account	$PAM_ACTION	pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd" >> "$tmp"
+            mv "$tmp" "$PAM_RULE_DIR/parental-control"
+            chmod 0644 "$PAM_RULE_DIR/parental-control"
+        fi
         if [ -z "$DESTDIR" ] && [ -f "$PROFILE_DEST" ] && command -v pam-auth-update >/dev/null 2>&1; then
             if pam-auth-update --enable parental-control &&
                 grep -Eq 'pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
                 PAM_ENABLED=1
                 PAM_METHOD=pam-auth-update
-                echo "enabled PAM login checks via pam-auth-update"
+                echo "enabled PAM login checks via pam-auth-update (on-error=$ON_ERROR)"
                 echo "  profile: /usr/share/pam-configs/parental-control"
+                echo "  $ON_ERROR_NOTE"
                 echo "  this survives pam-auth-update regenerating /etc/pam.d/common-account"
             else
                 echo "warning: pam-auth-update did not add the hook; appending the include instead" >&2
             fi
         fi
 
-        if [ "$PAM_ENABLED" -eq 0 ]; then
+        if [ "$PAM_ENABLED" -eq 0 ] || [ "$PAM_METHOD" = "existing" ]; then
             if [ ! -f "$COMMON_ACCOUNT" ]; then
                 echo "warning: $COMMON_ACCOUNT not found; enable the PAM hook manually" >&2
             elif grep -Eq '^[[:space:]]*@include[[:space:]]+parental-control([[:space:]]|$)|pam_parentalcontrol[.]so' "$COMMON_ACCOUNT"; then
-                echo "PAM login checks already enabled in $COMMON_ACCOUNT"
+                # Already present (or placed by pam-auth-update). The actual action
+                # lives in the pam-auth-update profile / fragment we rewrote above.
+                echo "PAM login checks enabled in $COMMON_ACCOUNT (on-error=$ON_ERROR)"
                 PAM_ENABLED=1
-                PAM_METHOD=include
+                : "${PAM_METHOD:=include}"
             else
                 BACKUP="$COMMON_ACCOUNT.parental-control.bak.$(date +%Y%m%d%H%M%S)"
                 cp -a "$COMMON_ACCOUNT" "$BACKUP"
@@ -380,13 +433,15 @@ elif [ "$ENABLE_PAM" -eq 1 ]; then
     fi
 fi
 
-# Whatever mechanism is active, a hook without a backend refuses every login.
-# Say so loudly instead of letting the next reboot discover it.
+# A hook without a backend is bad. In on-error=deny mode it refuses every
+# login; in on-error=allow mode logins proceed but limits are not enforced at
+# login time. Either way the operator should fix it now.
 if [ "$PAM_ENABLED" -eq 1 ] && [ -z "$DESTDIR" ] && [ "$ROOT_INSTALL" -eq 1 ]; then
     if ! "$BIN_DIR/pcd" -config "$CONF_DIR/config.toml" -check-daemon >/dev/null 2>&1; then
         echo
         echo "WARNING: the PAM hook is active but the daemon is not answering."
-        echo "         Every login is refused until it does."
+        echo "         On-error deny: every login is refused until it does."
+        echo "         On-error allow: logins proceed, but login-time limits are not checked."
         echo "         Diagnose: $BIN_DIR/pcd -config $CONF_DIR/config.toml -check-daemon"
         echo "                   journalctl -u parental-control -b --no-pager | tail -30"
         echo "         Recovery is in the README, 'Recovery if logins break'."

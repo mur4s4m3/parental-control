@@ -1,6 +1,6 @@
 # Status and handoff
 
-Updated: 2026-11-28
+Updated: 2026-12-08
 
 This note records what is done, what was actually verified, and what remains.
 `AGENTS.md` is the durable contributor guide; this file is the snapshot.
@@ -11,12 +11,21 @@ The repository is a **source-only scaffold**. No build artifacts are checked in
 (`bin/`, `pam/*.so`, `dist/` are absent from git and ignored). It is tracked in
 git at `github.com/mur4s4m3/parental-control` (`main`).
 
-`v0.0.9` is the current GitHub Release (private repository). It hardens the
-boot path so a fail-closed hook cannot lock the machine out: the PAM socket is
-created first, logind is connected lazily with retries, a broken admin
-socket/web user is non-fatal, the unit restarts forever and is ordered before
-`systemd-user-sessions`/the display manager, and the installer refuses to wire
-PAM unless `pcd -check-daemon` answers. It also adds that flag.
+`v0.0.10` is the current intended release (notes prepared). It makes PAM
+backend failures non-fatal by default: the shipped action maps only a real
+policy `DENY` to failure (`[success=ok perm_denied=bad default=ignore]`) while
+backend errors are ignored, so a broken/missing `pcd` cannot lock out logins.
+Strict fail-closed mode remains opt-in (`--enable-pam --on-error=deny`). It
+also adds a root short-circuit in the PAM module, systemd PAM socket
+activation (`parental-control-pam.socket` + `LISTEN_FDS` inheritance), and a
+systemd watchdog (`Type=notify`, `WatchdogSec`, periodic `WATCHDOG=1`).
+
+`v0.0.9` hardened the boot path so a fail-closed hook could not lock the
+machine out by accident: the PAM socket is created first, logind is connected
+lazily with retries, a broken admin socket/web user is non-fatal, the unit
+restarts forever and is ordered before `systemd-user-sessions`/the display
+manager, and the installer refuses to wire PAM unless `pcd -check-daemon`
+answers.
 
 `v0.0.8` installs the `pam-auth-update` profile with `--enable-pam`, so the
 login check survives `common-account` regeneration, and warns when that file
@@ -98,11 +107,16 @@ and passwordless `sudo` to reach the PAM socket as uid 0. It never edits
 
 ## Releases
 
-`v0.0.9` (2026-11-28) is the current release. It makes the daemon survive a
-boot where logind/the system bus is not ready, creates the PAM socket before
-anything optional, restarts without a systemd start limit, and refuses to wire
-PAM from the installer unless the daemon answers. Notes:
-`docs/releases/v0.0.9.md`.
+`v0.0.10` (2026-12-08) is the current intended release (notes prepared). It
+makes PAM backend failures non-fatal by default (policy DENY still enforced;
+backend errors ignored) with an opt-in strict `--on-error=deny` mode, adds a
+root PAM recovery short-circuit, systemd socket activation for the PAM socket,
+and a watchdog for hung daemons. Notes: `docs/releases/v0.0.10.md`.
+
+`v0.0.9` (2026-11-28) hardened the boot path: PAM socket first, lazy logind
+with retries, non-fatal admin socket/web user, restart-without-limit, ordered
+before user sessions/display manager, and the installer refused to wire PAM
+unless the daemon answered. Notes: `docs/releases/v0.0.9.md`.
 
 `v0.0.8` added the `pam-auth-update` profile installed by `--enable-pam` (the
 login check then survives `common-account` regeneration) and the

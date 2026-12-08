@@ -40,7 +40,7 @@ make build          # bin/pcd, bin/pcweb (CGO_ENABLED=0)
 make pam            # pam/pam_parentalcontrol.so
 
 # Package a release archive with install.sh (also builds both)
-make release VERSION=0.0.9   # dist/parental-control_0.0.9_linux_amd64.tar.gz
+make release VERSION=0.0.10  # dist/parental-control_0.0.10_linux_amd64.tar.gz
 
 # Optional checks
 go test ./...
@@ -137,10 +137,17 @@ To see why one account is still allowed, run
 `sudo pcd -check-account <username>`: it prints the stored budgets, windows and
 usage together with the exact `ALLOW`/`DENY` the login would receive.
 
-The installed fragment uses `account required pam_parentalcontrol.so ...`, which
-is fail-closed: if `pcd` is unreachable, logins are denied. Edit
-`/etc/pam.d/parental-control` and set `fail_open=1` only if availability matters
-more than enforcement.
+The default PAM line distinguishes a real policy denial from a backend error:
+
+```
+account [success=ok perm_denied=bad default=ignore] pam_parentalcontrol.so ...
+```
+
+So an explicit schedule/budget `DENY` still blocks the login, but a missing or
+broken daemon is ignored and the login proceeds (session enforcement resumes on
+the next sweep once `pcd` is back). For strict fail-closed mode, reinstall with
+`sudo ./install.sh --enable-pam --on-error=deny` (or set the action to
+`required`); in that mode a missing backend refuses every login.
 
 ### From a release tarball
 
@@ -149,8 +156,8 @@ releases page, the archive contains built binaries, the PAM module, and an
 installer. Go and gcc are not needed on the target machine.
 
 ```sh
-tar -xzf parental-control_0.0.9_linux_amd64.tar.gz
-cd parental-control_0.0.9_linux_amd64
+tar -xzf parental-control_0.0.10_linux_amd64.tar.gz
+cd parental-control_0.0.10_linux_amd64
 
 # Installs everything; PAM stays inactive until step 7.
 sudo ./install.sh
@@ -168,12 +175,14 @@ files in `/etc/parental-control`. By default it does **not** change PAM.
 regeneration; otherwise it appends `@include parental-control` once. Every file
 it changes gets a timestamped backup first.
 
-Because the hook is `account required`, enabling it while the daemon is down
-would refuse every login, including at boot. So `--enable-pam` first starts (and
-enables) `parental-control` and waits for `pcd -check-daemon` to succeed; if the
-daemon does not answer — for example because `password_hash` is still the
-placeholder — it leaves PAM untouched and prints how to fix it. Configure the
-daemon, then rerun `sudo ./install.sh --enable-pam`.
+Before wiring PAM, `--enable-pam` starts (and enables) `parental-control` and
+waits for `pcd -check-daemon` to succeed; if the daemon does not answer — for
+example because `password_hash` is still the placeholder — it leaves PAM
+untouched and prints how to fix it. This matters most in strict
+`--on-error=deny` mode (where a missing backend would refuse every login), but
+the installer checks it in the default `on-error=allow` mode too so a broken
+config never lands unnoticed. Configure the daemon, then rerun
+`sudo ./install.sh --enable-pam --on-error=allow|deny`.
 
 If the account that logs in automatically is a managed one, use
 `--enable-pam --no-autologin-pam`: the `*-autologin` service is then left out of
@@ -212,10 +221,11 @@ The daemon is answering; a login reaching the hook is checked.
 ```
 
 `connect: no such file or directory` or `connection refused` means no backend.
-Because the PAM line is `account required`, that is a **full lockout**: the
-display manager, `su`, `sudo`, `sshd` and anything else doing an account check
-is refused. This is the state that breaks a boot, and it is why a fail-closed
-hook is only enabled by the installer after this probe succeeds.
+With the default `on-error=allow` line the login proceeds and enforcement
+resumes once `pcd` is back. With strict `--on-error=deny` (`required`) it is a
+**full lockout**: the display manager, `su`, `sudo`, `sshd` and anything else
+doing an account check is refused. The installer still refuses to wire PAM
+until the daemon answers, so a broken config never lands unnoticed.
 
 ```sh
 sudo systemctl restart parental-control

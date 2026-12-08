@@ -26,6 +26,7 @@ import (
 	"github.com/mur4s4m3/parental-control/internal/ipc"
 	"github.com/mur4s4m3/parental-control/internal/logind"
 	"github.com/mur4s4m3/parental-control/internal/pamhook"
+	"github.com/mur4s4m3/parental-control/internal/sdnotify"
 	"github.com/mur4s4m3/parental-control/internal/service"
 	"github.com/mur4s4m3/parental-control/internal/store"
 )
@@ -414,16 +415,20 @@ func run(configPath string) error {
 	)
 	logPAMStatus()
 	warnAutologinTarget(ctx, st)
+	sdnotify.Status("ready")
+	sdnotify.Ready()
 
 	select {
 	case <-ctx.Done():
 		slog.Info("shutting down")
 	case err := <-errCh:
 		if err != nil {
+			sdnotify.Stopping()
 			stop()
 			return err
 		}
 	}
+	sdnotify.Stopping()
 	pamServer.Close()
 	if adminServer != nil {
 		adminServer.Close()

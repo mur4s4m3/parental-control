@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +38,12 @@ func NewPAMServer(path string, checker PAMChecker) (*PAMServer, error) {
 	if path == "" {
 		return nil, fmt.Errorf("ipc: empty PAM socket path")
 	}
+	if ln, ok, err := systemdPAMListener(path); err != nil {
+		return nil, err
+	} else if ok {
+		slog.Info("pam socket inherited from systemd socket activation", "path", path)
+		return &PAMServer{ln: ln, checker: checker}, nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("ipc: create PAM socket directory: %w", err)
 	}
@@ -52,6 +59,51 @@ func NewPAMServer(path string, checker PAMChecker) (*PAMServer, error) {
 		return nil, fmt.Errorf("ipc: chmod PAM socket: %w", err)
 	}
 	return &PAMServer{ln: ln, checker: checker}, nil
+}
+
+// systemdPAMListener returns a listener passed by systemd socket activation
+// (LISTEN_PID/LISTEN_FDS). It accepts the fd when systemd named it for the PAM
+// socket or when there is exactly one fd and no names were provided. This lets
+// systemd own the socket node so restarts do not create a connect window.
+func systemdPAMListener(path string) (net.Listener, bool, error) {
+	pidStr := os.Getenv("LISTEN_PID")
+	fdsStr := os.Getenv("LISTEN_FDS")
+	if pidStr == "" || fdsStr == "" {
+		return nil, false, nil
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid != os.Getpid() {
+		return nil, false, nil
+	}
+	n, err := strconv.Atoi(fdsStr)
+	if err != nil || n <= 0 {
+		return nil, false, nil
+	}
+	names := strings.Fields(os.Getenv("LISTEN_FDNAMES"))
+	fd := -1
+	for i := 0; i < n; i++ {
+		name := ""
+		if i < len(names) {
+			name = names[i]
+		}
+		if name == "parental-control-pam.socket" || name == filepath.Base(path) || name == path || (name == "" && n == 1) {
+			fd = 3 + i
+			break
+		}
+	}
+	if fd < 0 {
+		return nil, false, nil
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if f == nil {
+		return nil, false, fmt.Errorf("ipc: systemd activation fd %d is invalid", fd)
+	}
+	ln, err := net.FileListener(f)
+	f.Close()
+	if err != nil {
+		return nil, false, fmt.Errorf("ipc: inherit systemd listener: %w", err)
+	}
+	return ln, true, nil
 }
 
 func (s *PAMServer) Serve(ctx context.Context) error {

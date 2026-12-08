@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.10 — 2026-12-08
+
+### Changed
+
+- Default PAM wiring is now resilient to backend failures: [success=ok perm_denied=bad default=ignore] so a real policy DENY still blocks login, but a missing/broken daemon (socket missing, timeout, bad response) does not lock out logins. --enable-pam --on-error=deny keeps strict 
+equired (fail-closed) mode.
+- The PAM module allows 
+oot before consulting the socket as a recovery path (root authentication still required).
+- pcd supports systemd socket activation for the PAM socket (LISTEN_PID/LISTEN_FDS); falls back to creating the socket itself when not socket-activated.
+- Added parental-control-pam.socket; the service runs as Type=notify with WatchdogSec and pings the watchdog so a hung daemon is restarted.
+- install.sh --enable-pam selects --on-error=allow|deny, rewrites the pam-auth-update profile/fragment accordingly, and enables/starts the PAM socket for verification. It still refuses to wire PAM until pcd -check-daemon succeeds.
+
 ## 0.0.9 — 2026-11-28
 
 ### Added

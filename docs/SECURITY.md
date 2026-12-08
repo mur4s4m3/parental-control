@@ -62,9 +62,17 @@ Those are out of scope. Keep the managed account out of the `sudo`/`admin` group
 - Terminating logind sessions does not kill detached user processes (e.g. a `tmux`
   server or a user service). Consider `KillUserProcesses=yes` in `logind.conf` if that
   matters. This is not a process sandbox.
-- **Backend down**: `fail_open=0` (default) denies interactive logins. If the daemon
-  is down, the admin must fix it from a root console. Set `fail_open=1` to prefer
-  availability and accept that the limit is bypassed while the daemon is down.
+- **Backend down**: the default PAM action is `[success=ok perm_denied=bad default=ignore]`.
+  A real policy `DENY` still blocks the login, but a missing/broken daemon (no
+  socket, timeout, bad response) is ignored and the login proceeds; session
+  enforcement resumes on the next sweep once `pcd` is back. This avoids a
+  boot/login lockout when the backend is unavailable. Only root can make the
+  backend unavailable (the socket and database are root-only, and `pcd` rejects
+  non-root peers), so it is not an unprivileged bypass. For strict fail-closed
+  mode install with `--enable-pam --on-error=deny` (action `required`), which
+  refuses logins while the daemon is down — keep a root TTY/recovery path. The
+  PAM module also allows `root` before consulting the socket as a last-resort
+  recovery path (root authentication is still required).
 
 ## Admin UI
 

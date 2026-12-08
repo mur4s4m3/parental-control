@@ -1,4 +1,4 @@
-# PAM service fragment installed by `make install-pam`.
+# PAM service fragment installed by make install-pam.
 #
 # It does nothing until you include it from the account stack, for example:
 #
@@ -7,9 +7,11 @@
 #
 # Keep a root shell open and read the recovery procedure in README.md first.
 #
-# fail_open=0 (default) denies logins if the daemon is unreachable. Set
-# fail_open=1 if availability matters more than enforcement.
+# Default: a real DENY fails the account phase, but a broken/unreachable daemon
+# is ignored (default=ignore) so a backend failure cannot lock every login out.
+# Session enforcement still applies once pcd is back. For strict fail-closed
+# mode replace the action with 'required' (or reinstall with --on-error=deny).
 #
 # exempt_services prevents cron/at jobs from being rejected when the account is
 # outside its allowed hours. su/sudo/ssh/display managers are intentionally not exempt.
-account required pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd
+account	[success=ok perm_denied=bad default=ignore]	pam_parentalcontrol.so socket=/run/parental-control/pam.sock fail_open=0 exempt_services=cron,crond,atd

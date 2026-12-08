@@ -124,15 +124,13 @@ Do not bump it or `modernc.org/sqlite` casually; after any dependency change re-
   `@include parental-control` to `/etc/pam.d/common-account` when that tool is missing, and
   append it to existing `*-autologin` services. It keeps a timestamped backup of every file
   and refuses to add the include twice. **It must also refuse to wire PAM unless the
-  installed binary answers `pcd -check-daemon`**: a fail-closed hook with no backend fails
-  the account phase of every login that reaches the stack (the display manager, `su`,
-  `sudo`, and sssd/LDAP users through `pam_sss`), so the machine reaches no desktop at all.
-  That is the v0.0.9 regression trap. Test in the Zorin VM snapshot with a
-  root TTY (Ctrl+Alt+F3) open, and know recovery: `pam-auth-update --disable
-  parental-control`, or remove `@include parental-control` from
-  `/etc/pam.d/common-account` (or restore the backup).
-- `account required` is fail-closed. Keep `fail_open=0` unless the user explicitly wants
-  availability over enforcement.
+  installed binary answers `pcd -check-daemon`**, so a broken config never lands unnoticed.
+- The default PAM action is `[success=ok perm_denied=bad default=ignore]`: a real
+  policy `DENY` still fails the account phase, but backend errors (`PAM_SYSTEM_ERR` —
+  missing socket, timeout, bad response) are ignored so a broken daemon cannot lock out
+  every login. `--enable-pam --on-error=deny` selects strict `required` mode (full lockout
+  when the backend is down). The PAM module also allows `root` before consulting the socket
+  as a recovery path (root auth is still required). Keep `fail_open=0` by default.
 - Admin UI defaults to `127.0.0.1:8090`. Plain HTTP on a LAN exposes the password; use the
   built-in TLS options or an SSH tunnel.
 - `config/config.toml.example` has a placeholder hash that `config.Validate` rejects at

@@ -19,6 +19,7 @@ import (
 	"github.com/mur4s4m3/parental-control/internal/logind"
 	"github.com/mur4s4m3/parental-control/internal/notify"
 	"github.com/mur4s4m3/parental-control/internal/policy"
+	"github.com/mur4s4m3/parental-control/internal/sdnotify"
 	"github.com/mur4s4m3/parental-control/internal/store"
 )
 
@@ -101,10 +102,21 @@ func (s *Service) CheckPAM(ctx context.Context, username string) (ipc.PAMDecisio
 
 // Run reconciles logind sessions and enforces budgets until ctx is cancelled.
 func (s *Service) Run(ctx context.Context) error {
+	// Ping the watchdog independently of sweeps so a slow sweep does not look
+	// like a hung daemon. The systemd WatchdogSec must stay above this.
+	watchdog := time.NewTicker(15 * time.Second)
+	defer watchdog.Stop()
 	if !s.cfg.Logind.Enabled {
 		slog.Warn("logind enforcement disabled; only login-time PAM checks are active")
-		<-ctx.Done()
-		return nil
+		sdnotify.Watchdog()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-watchdog.C:
+				sdnotify.Watchdog()
+			}
+		}
 	}
 	s.lastTick = time.Now()
 	ticker := time.NewTicker(s.cfg.Tick())
@@ -116,8 +128,14 @@ func (s *Service) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-watchdog.C:
+			sdnotify.Watchdog()
 		case <-ticker.C:
 			err := s.Sweep(ctx)
+			// A sweep that returned (even with an error) means the daemon is
+			// alive and made progress; the watchdog is about liveness, not
+			// correctness. systemd restarts a hung daemon, not a busy one.
+			sdnotify.Watchdog()
 			switch {
 			case err == nil:
 				if lastErr != "" {
